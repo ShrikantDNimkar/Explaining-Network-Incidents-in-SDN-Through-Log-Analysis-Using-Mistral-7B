@@ -14,8 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from grounding_check import Facts, parse_answer, verify_answer, load_json
 import console
+import telemetry
+import security_audit
 
 RUNS = Path(__file__).resolve().parent / "runs"
+PKG = Path(__file__).resolve().parent.parent
 
 
 def facts_of(run):
@@ -108,6 +111,66 @@ class TestDetector(unittest.TestCase):
         finally:
             if out.exists():
                 out.unlink()
+
+
+class TestTelemetry(unittest.TestCase):
+    def test_csv_roundtrip_and_summary(self):
+        import csv as _csv
+        tmp = RUNS / "_test_telemetry.csv"
+        try:
+            row = {"ts": "2026-12-04T00:00:00", "condition": "mistral_raw",
+                   "run_id": "t1", "model": "mistral", "prompt_chars": "10",
+                   "prompt_eval_count": "5", "eval_count": "20",
+                   "tokens_per_s": "4.5", "load_s": "1.0", "prompt_eval_s": "0.5",
+                   "eval_s": "4.4", "total_s": "6.0", "cpu_pct_avg": "350.0",
+                   "cpu_pct_max": "400.0", "rss_mb_avg": "5000", "rss_mb_max": "5200",
+                   "samples": "12"}
+            telemetry.append_row(tmp, row)
+            telemetry.append_row(tmp, dict(row, condition="mistral_structured",
+                                           tokens_per_s="2.0", total_s="10.0"))
+            rows = telemetry.read_rows(tmp)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["condition"], "mistral_raw")
+            self.assertEqual(telemetry._num("4.5"), 4.5)
+            self.assertIsNone(telemetry._num(""))
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+
+    def test_proc_reader_on_self(self):
+        r = telemetry.read_proc(os.getpid()) if (os := __import__("os")) else None
+        self.assertIsNotNone(r)
+        cpu_s, rss_mb = r
+        self.assertGreaterEqual(cpu_s, 0.0)
+        self.assertGreater(rss_mb, 0.0)
+
+    def test_find_ollama_pids_returns_list(self):
+        self.assertIsInstance(telemetry.find_ollama_pids(), list)
+
+
+class TestSecurityAudit(unittest.TestCase):
+    def test_compose_flags_docker_sock_and_ports(self):
+        text = (PKG / "docker-compose.yml").read_text(encoding="utf-8")
+        ids = {f["id"] for f in security_audit.check_compose(text)}
+        self.assertIn("PKG-DOCKER-SOCK", ids)
+        self.assertIn("PKG-PORT-8181", ids)
+        self.assertIn("PKG-PORT-2222", ids)
+        self.assertIn("PKG-PRIVILEGED", ids)
+
+    def test_launcher_flags_onos_creds_and_ollama(self):
+        text = (PKG / "group11").read_text(encoding="utf-8")
+        ids = {f["id"] for f in security_audit.check_launcher(text)}
+        self.assertIn("PKG-ONOS-CREDS", ids)
+        self.assertIn("PKG-OLLAMA-ALL-IF", ids)
+
+    def test_package_audit_runs(self):
+        findings = security_audit.check_package(PKG)
+        self.assertTrue(any(f["severity"] == "HIGH" for f in findings))
+        self.assertTrue(all("id" in f and "recommendation" in f for f in findings))
+
+    def test_host_checks_tolerate_missing_tools(self):
+        findings = security_audit.check_host()
+        self.assertTrue(all(f["severity"] in ("HIGH", "MEDIUM", "OK", "SKIP") for f in findings))
 
 
 if __name__ == "__main__":

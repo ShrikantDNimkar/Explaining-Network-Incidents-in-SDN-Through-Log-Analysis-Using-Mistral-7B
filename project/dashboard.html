@@ -94,6 +94,12 @@
         <h2>Grounding summary, all answers</h2>
         <div id="gsummary"></div>
       </div>
+      <div class="card" id="telemetry-card" style="display:none">
+        <h2>Resource telemetry (telemetry.py call)</h2>
+        <svg id="telemetry" viewBox="0 0 560 170" width="100%"></svg>
+        <div class="legend">per condition, bars left to right: tokens/s (teal) and peak CPU % (red), measured via /proc while Ollama generated</div>
+        <div id="telemetry-table"></div>
+      </div>
     </div>
   </div>
 </main>
@@ -114,11 +120,13 @@
     var contra  = g.reduce(function(a,r){return a+(r.links_contradicted?r.links_contradicted.split(';').filter(Boolean).length:0);},0);
     var wiring  = g.reduce(function(a,r){return a+(r.wiring_contradictions?r.wiring_contradictions.split(';').filter(Boolean).length:0);},0);
     var liveAlarms = (s.live||[]).filter(function(e){return e.alarm;}).length;
+    var telCalls = (s.telemetry||[]).length;
     var items = [
       [s.runs.length, 'recorded runs'],
       [quotes? verbatim+'/'+quotes : 'n/a', 'log quotes verbatim in evidence'],
       [contra, 'link claims contradicted by evidence'],
       [wiring, 'wiring-map catches (s2-eth3 trap)'],
+      [telCalls || 'n/a', 'measured telemetry calls'],
       [liveAlarms, 'live replay alarms']
     ];
     document.getElementById('kpis').innerHTML = items.map(function(k){
@@ -215,6 +223,43 @@
         return '<tr><td>'+k+'</td><td>'+c.n+'</td><td>'+c.schema+'</td><td>'+c.verbatim+'/'+c.quotes+'</td><td>'+c.contra+'</td><td>'+c.wiring+'</td></tr>';
       }).join('')+'</table>';
   }
+  function telemetry(s){
+    var rows = s.telemetry||[];
+    var card = document.getElementById('telemetry-card');
+    if(!rows.length){card.style.display='none';return;}
+    card.style.display='block';
+    var by = {};
+    rows.forEach(function(r){
+      var c = by[r.condition] = by[r.condition] || {n:0,tps:[],cpu:[],rss:[],tot:[]};
+      c.n++;
+      if(r.tokens_per_s!=='') c.tps.push(+r.tokens_per_s);
+      if(r.cpu_pct_max!=='') c.cpu.push(+r.cpu_pct_max);
+      if(r.rss_mb_max!=='') c.rss.push(+r.rss_mb_max);
+      if(r.total_s!=='') c.tot.push(+r.total_s);
+    });
+    var conds = Object.keys(by);
+    var avg = function(a){return a.length? a.reduce(function(x,y){return x+y;},0)/a.length : 0;};
+    var maxTps = Math.max(1, Math.max.apply(null, conds.map(function(k){return Math.max(1, avg(by[k].tps));})));
+    var maxCpu = Math.max(1, Math.max.apply(null, conds.map(function(k){return Math.max(1, avg(by[k].cpu));})));
+    var W=560, groupW = W/Math.max(1,conds.length), out=[];
+    conds.forEach(function(k,i){
+      var g = by[k], x = i*groupW + groupW*0.2, bw = groupW*0.25;
+      var tps = avg(g.tps), cpu = avg(g.cpu);
+      var h1 = 120*(tps/maxTps), h2 = 120*(cpu/maxCpu);
+      out.push('<rect x="'+(x)+'" y="'+(130-h1)+'" width="'+bw+'" height="'+h1+'" fill="#0F766E" rx="2"/>');
+      out.push('<rect x="'+(x+bw+4)+'" y="'+(130-h2)+'" width="'+bw+'" height="'+h2+'" fill="#B3261E" rx="2"/>');
+      out.push('<text x="'+(x+bw)+'" y="145" font-size="10" fill="#6F6F84" text-anchor="middle">'+esc(k)+'</text>');
+      out.push('<text x="'+(x+bw/2)+'" y="'+(126-h1)+'" font-size="9" fill="#0F766E" text-anchor="middle">'+tps.toFixed(1)+'</text>');
+      out.push('<text x="'+(x+bw*1.5+4)+'" y="'+(126-h2)+'" font-size="9" fill="#B3261E" text-anchor="middle">'+cpu.toFixed(0)+'%</text>');
+    });
+    out.push('<line x1="0" y1="130" x2="'+W+'" y2="130" stroke="#DCDCE8"/>');
+    document.getElementById('telemetry').innerHTML = out.join('');
+    document.getElementById('telemetry-table').innerHTML =
+      '<table><tr><th>condition</th><th>calls</th><th>tok/s avg</th><th>total_s avg</th><th>cpu% max avg</th><th>rssMB max avg</th></tr>'+
+      conds.map(function(k){var g=by[k];
+        return '<tr><td>'+esc(k)+'</td><td>'+g.n+'</td><td>'+avg(g.tps).toFixed(2)+'</td><td>'+avg(g.tot).toFixed(1)+'</td><td>'+avg(g.cpu).toFixed(0)+'</td><td>'+avg(g.rss).toFixed(0)+'</td></tr>';
+      }).join('')+'</table>';
+  }
   function live(s){
     var card = document.getElementById('livecard');
     if(!s.live || !s.live.length){card.style.display='none';return;}
@@ -226,7 +271,7 @@
   }
   var current = 0;
   function fill(s){
-    kpis(s); gsummary(s); live(s);
+    kpis(s); gsummary(s); telemetry(s); live(s);
     var sel = document.getElementById('runsel');
     sel.innerHTML = s.runs.map(function(r,i){return '<option value="'+i+'">'+r.run_id+'</option>';}).join('');
     sel.value = current;

@@ -266,6 +266,12 @@ def campaign_state(runs_dir, live_file=None):
         import csv
         with open(gcsv, newline="", encoding="utf-8") as fh:
             grounding = list(csv.DictReader(fh))
+    telemetry = []
+    tcsv = runs_dir / "telemetry.csv"
+    if tcsv.exists():
+        import csv
+        with open(tcsv, newline="", encoding="utf-8") as fh:
+            telemetry = list(csv.DictReader(fh))
     topo_run = runs_dir / "link_failure_r01"
     topology = None
     if (topo_run / "raw" / "rest_baseline.json").exists():
@@ -275,6 +281,7 @@ def campaign_state(runs_dir, live_file=None):
                     "wiring": {"%s-eth%d" % (sw, p): nb for (sw, p), nb in sorted(facts.wiring.items())},
                     "hosts": len(facts.hosts_baseline)}
     state = {"runs": runs, "grounding": grounding, "topology": topology,
+             "telemetry": telemetry,
              "generated": time.strftime("%Y-%m-%dT%H:%M:%S")}
     if live_file and Path(live_file).exists():
         state["live"] = [json.loads(l) for l in Path(live_file).read_text().splitlines() if l.strip()]
