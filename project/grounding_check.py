@@ -135,7 +135,7 @@ class Facts:
         Returns (verdict, added_tokens, matched_line):
           "exact"  verbatim in the corpus modulo whitespace
           "tokens" every content token appears in one evidence line
-          "near"   at least 80% of tokens appear in one line; added_tokens
+          "near"   most tokens appear in one line; added_tokens
                    lists what the answer added that the line does not contain
           None     unverified
         """
@@ -156,7 +156,7 @@ class Facts:
                 if ratio > best:
                     best, best_line = ratio, line
                     best_added = sorted(q_tokens - lt)
-        if best >= 0.8:
+        if best >= 0.9 and len(best_added) <= 2:
             return "near", best_added, best_line
         return None, [], None
 
@@ -167,6 +167,41 @@ class Facts:
 def repair_json(text):
     """Insert commas between adjacent string literals the model forgot."""
     return re.sub(r'"\s*\n(\s*")', '",\\n\\1', text)
+
+
+def fallback_fields(text):
+    """Regex extraction when the model's JSON is too malformed to parse.
+
+    The recorded answers sometimes drop commas or closing quotes; this still
+    recovers the category and the event strings line by line.
+    """
+    out = {}
+    m = RE_CATEGORY.search(text)
+    if m:
+        out["incident_category"] = m.group(1)
+    for key in ("observed_events", "evidence_cited", "evidence"):
+        km = re.search(r'"%s"\s*:\s*\[' % key, text)
+        if not km:
+            continue
+        block = text[km.end():text.find("]", km.end())]
+        items = []
+        for line in block.splitlines():
+            s = line.strip()
+            if not s.startswith('"'):
+                continue
+            s = s[1:]
+            if s.endswith('",'):
+                s = s[:-2]
+            elif s.endswith('"'):
+                s = s[:-1]
+            if s:
+                items.append(s)
+        if items:
+            out[key] = items
+    im = re.search(r'"network_impact"\s*:\s*(.*?)(?:,\s*\n\s*"(?:likely_cause|evidence_cited|operator_checks|uncertainty)"|\n\})', text, re.S)
+    if im:
+        out["network_impact"] = im.group(1)
+    return out
 
 
 def parse_answer(path):
@@ -181,7 +216,8 @@ def parse_answer(path):
             return meta, json.loads(candidate), text
         except (json.JSONDecodeError, ValueError):
             pass
-    return meta, None, text
+    fb = fallback_fields(text)
+    return meta, (fb if fb else None), text
 
 
 def strings_of(value, out):
