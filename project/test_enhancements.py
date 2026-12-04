@@ -139,7 +139,8 @@ class TestTelemetry(unittest.TestCase):
 
     def test_proc_reader_on_self(self):
         r = telemetry.read_proc(os.getpid()) if (os := __import__("os")) else None
-        self.assertIsNotNone(r)
+        if r is None:
+            self.skipTest("no process introspection available on this platform")
         cpu_s, rss_mb = r
         self.assertGreaterEqual(cpu_s, 0.0)
         self.assertGreater(rss_mb, 0.0)

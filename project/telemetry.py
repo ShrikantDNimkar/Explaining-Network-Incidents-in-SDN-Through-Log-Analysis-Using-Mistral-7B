@@ -5,9 +5,10 @@ Standard library only. Two subcommands:
 
   call      Make ONE measured /api/generate call against a local Ollama
             server. While the call runs, the ollama server process is
-            sampled through /proc (CPU % and RSS MB), and the response's
-            own timing counters are recorded. One row is appended to the
-            CSV telemetry log (default: runs/telemetry.csv).
+            sampled through /proc on Linux or `ps` on macOS (CPU % and
+            RSS MB), and the response's own timing counters are recorded.
+            One row is appended to the CSV telemetry log (default:
+            runs/telemetry.csv).
 
   summarize Read the CSV telemetry log and print per-condition aggregates
             (tokens/s, wall time, peak CPU %, peak RSS) as a table, and
@@ -15,7 +16,8 @@ Standard library only. Two subcommands:
 
 The sampler never needs root: /proc/<pid>/stat and /proc/<pid>/status are
 world-readable for processes owned by the same user (Ollama normally runs
-as the invoking user).
+as the invoking user). On macOS there is no /proc, so the sampler falls
+back to `ps -o rss=,time=` and `ps -axo pid=,comm=` instead.
 
 Example (WSL2 or macOS, Ollama running):
 
@@ -27,6 +29,7 @@ import argparse
 import csv
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.request
@@ -56,13 +59,75 @@ def find_ollama_pids():
                         pids.append(int(entry))
             except OSError:
                 continue
+        return pids
+    except OSError:
+        pass
+    # macOS/BSD fallback: no /proc, enumerate processes via ps
+    try:
+        out = subprocess.check_output(["ps", "-axo", "pid=,comm="],
+                                      text=True, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            pid_s, _, comm = line.partition(" ")
+            if "ollama" in comm.lower():
+                try:
+                    pids.append(int(pid_s))
+                except ValueError:
+                    continue
     except OSError:
         pass
     return pids
 
 
+def _parse_ps_time(t):
+    """Parse ps cumulative CPU time: 'M:SS.ss', 'H:MM:SS.ss', 'D-HH:MM:SS'."""
+    try:
+        days = 0
+        if "-" in t:
+            d, t = t.split("-", 1)
+            days = int(d)
+        segs = t.split(":")
+        if len(segs) < 2:
+            return None
+        total = days * 86400 + float(segs[-1])
+        mult = 60
+        for seg in reversed(segs[:-1]):
+            total += int(seg) * mult
+            mult *= 60
+        return total
+    except ValueError:
+        return None
+
+
+def _ps_proc(pid):
+    """macOS/BSD fallback: (cpu_seconds_total, rss_mb) via ps, or None."""
+    try:
+        out = subprocess.check_output(
+            ["ps", "-o", "rss=", "-o", "time=", "-p", str(pid)],
+            text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    parts = out.split()
+    if len(parts) != 2:
+        return None
+    try:
+        rss_kb = float(parts[0])
+    except ValueError:
+        return None
+    cpu_s = _parse_ps_time(parts[1])
+    if cpu_s is None:
+        return None
+    return cpu_s, rss_kb / 1024.0
+
+
 def read_proc(pid):
-    """Return (cpu_seconds_total, rss_mb) for a pid, or None."""
+    """Return (cpu_seconds_total, rss_mb) for a pid, or None.
+
+    Linux reads /proc/<pid>/stat + /proc/<pid>/status; macOS/BSD (no /proc)
+    falls back to ps.
+    """
     try:
         with open("/proc/%d/stat" % pid, "r") as fh:
             parts = fh.read().rsplit(")", 1)[1].split()
@@ -76,7 +141,7 @@ def read_proc(pid):
                     break
         return cpu_s, rss_kb / 1024.0
     except (OSError, IndexError, ValueError):
-        return None
+        return _ps_proc(pid)
 
 
 def sample_loop(pids, stop, interval=0.5):

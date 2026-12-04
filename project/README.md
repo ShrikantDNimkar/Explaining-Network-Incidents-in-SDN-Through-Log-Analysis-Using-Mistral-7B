@@ -31,7 +31,7 @@ ONOS plus Mistral 7B; use option A unless you can enlarge the VM.
 | `LOCAL_SETUP.md` | Full option A guide: Windows/macOS, PuTTY, Ollama on host. |
 | `grounding_check.py` | Evidence-grounding verifier: checks every explanation against the raw evidence (schema, verbatim log quotes, link-claim contradictions, wiring-map co-mentions). Writes `runs/grounding_report.csv`/`.json`. |
 | `console.py` + `dashboard.html` | Live incident console: evidence-only detector replay (`replay`), localhost dashboard (`serve`, http://127.0.0.1:8000) and one-file export (`render`). |
-| `telemetry.py` | Measured Ollama calls: samples the ollama process via /proc (CPU %, RSS) during `/api/generate`, appends to `runs/telemetry.csv`, aggregates with `summarize`. |
+| `telemetry.py` | Measured Ollama calls: samples the ollama process via /proc on Linux or `ps` on macOS (CPU %, RSS) during `/api/generate`, appends to `runs/telemetry.csv`, aggregates with `summarize`. |
 | `security_audit.py` | Security audit of the package + host (Docker socket mount, published ports, default credentials, Ollama binding, sudo rules); exit 1 on HIGH findings. |
 | `test_enhancements.py` | Self-tests for all four components: `python3 test_enhancements.py` (stdlib unittest, needs `runs/`). |
 

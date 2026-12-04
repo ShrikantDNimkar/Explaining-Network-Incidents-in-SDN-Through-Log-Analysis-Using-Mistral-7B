@@ -71,8 +71,9 @@ Analysis and operations add-ons (host python3 only, testbed can stay down):
         matching, link-claim contradictions, wiring-map catches) and write
         runs/grounding_report.csv / .json
     ./group11 telemetry call --prompt-file prompt.txt --condition mistral_raw --run-id link_failure_r01
-        one measured Ollama call: samples the ollama process via /proc while
-        the call runs and appends a row to runs/telemetry.csv
+        one measured Ollama call: samples the ollama process via /proc on
+        Linux or ps on macOS while the call runs, and appends a row to
+        runs/telemetry.csv
     ./group11 telemetry summarize
         per-condition aggregates (tokens/s, wall time, peak CPU %, peak RSS)
     ./group11 sec-audit
