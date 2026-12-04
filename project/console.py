@@ -324,7 +324,14 @@ def serve(runs_dir, port, live_file):
                 self.send_response(404)
                 self.end_headers()
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    try:
+        httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as e:
+        print("ERROR: cannot listen on 127.0.0.1:%d (%s). A previous demo server "
+              "may still hold the port: stop it with  pkill -f 'console.py serve'  "
+              "or pick another port (--port %d)." % (port, e, port + 1),
+              file=sys.stderr)
+        sys.exit(1)
     print("Console dashboard: http://127.0.0.1:%d (Ctrl+C to stop)" % port)
     httpd.serve_forever()
 

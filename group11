@@ -44,6 +44,20 @@
 # =============================================================================
 set -Eeuo pipefail
 
+# PID of the demo dashboard server (global so the EXIT/INT/TERM traps can
+# always reach it, even after mode_demo has returned; a `local` would be out
+# of scope by then and the trap would fail with "unbound variable" under -u,
+# leaving the server running and the port occupied).
+DEMO_SERVER_PID=""
+demo_stop_server() {
+  if [ -n "${DEMO_SERVER_PID:-}" ]; then
+    kill "$DEMO_SERVER_PID" 2>/dev/null || true
+    wait "$DEMO_SERVER_PID" 2>/dev/null || true
+    DEMO_SERVER_PID=""
+  fi
+  return 0
+}
+
 PKG="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJ="$PKG/project"
 ONOS_AUTH="onos:rocks"
@@ -489,9 +503,23 @@ mode_demo() {
   python3 grounding_check.py --runs runs 2>&1 | tail -6
   say "demo step 4/4: dashboard on http://127.0.0.1:$port + live replay of $run (${speed}x, --explain $explain)"
   rm -f "runs/$run/live_events.ndjson"
+  # stop a leftover demo server on this port from an earlier interrupted run,
+  # otherwise the new server cannot bind and the health check would be answered
+  # by the stale one
+  local old_pids=""
+  if command -v pgrep >/dev/null 2>&1; then
+    old_pids="$(pgrep -f "console.py serve.*--port $port" 2>/dev/null || true)"
+  fi
+  if [ -n "$old_pids" ]; then
+    say "stopping leftover demo server on port $port (pid $old_pids)"
+    kill $old_pids 2>/dev/null || true
+    sleep 1
+  fi
   python3 console.py serve --runs runs --port "$port" --live "runs/$run/live_events.ndjson" &
-  local server_pid=$!
-  trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+  DEMO_SERVER_PID=$!
+  trap demo_stop_server EXIT
+  trap 'demo_stop_server; exit 130' INT
+  trap 'demo_stop_server; exit 143' TERM
   # --noproxy '*': a proxy env var (common on university Macs) must not
   # reroute the localhost health check through the proxy. Retry for up to
   # ~20 s so a slow first start (image build, cold python) cannot fail the demo.
@@ -506,7 +534,8 @@ mode_demo() {
     || die "dashboard did not come up on port $port; try: ./group11 demo $run --port 8001"
   python3 console.py replay "runs/$run" --speed "$speed" --explain "$explain"
   ok "dashboard is live at http://127.0.0.1:$port - open it in a browser now (Ctrl+C stops the server)"
-  wait "$server_pid"
+  wait "$DEMO_SERVER_PID" 2>/dev/null || true
+  demo_stop_server
 }
 
 case "${1:-}" in
