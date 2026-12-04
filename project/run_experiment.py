@@ -36,7 +36,7 @@ from collect_evidence import (app_log, iperf_tcp, ping_pair, sh,
                               snapshot_karaf, snapshot_onos, snapshot_ovs)
 from topo_group11 import Group11Topo, HOSTS
 
-RUNS_DIR = "runs"
+RUNS_DIR = os.environ.get("RUNS_DIR", "runs")
 
 # Probe traffic: two host pairs that traverse the ring in both directions.
 PROBE_PAIRS = [("h1", "10.1.0.4"), ("h2", "10.1.0.3")]

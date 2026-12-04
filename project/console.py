@@ -164,8 +164,12 @@ def mistral_explain(run_dir, ollama_url, timeout_s=600):
                        "format": "json", "options": {"temperature": 0, "num_ctx": 8192}}).encode()
     req = urllib.request.Request(ollama_url.rstrip("/") + "/api/generate", data=body,
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        out = json.loads(resp.read().decode())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            out = json.loads(resp.read().decode())
+    except Exception as e:
+        return {"error": "ollama call failed: %s" % e, "raw": "",
+                "eval_count": None, "total_s": None}
     return {"raw": out.get("response", "")[:4000], "eval_count": out.get("eval_count"),
             "total_s": round(out.get("total_duration", 0) / 1e9, 1)}
 
@@ -212,7 +216,15 @@ def replay(run_dir, speed=10.0, explain="rules", out_path=None, ollama_url=None)
                   "category": changes["category"], "changes": changes}
             if alarm and explain != "none":
                 if explain == "mistral" and ollama_url:
+                    print("  [live LLM] alarm %s @ %s: querying Mistral 7B at %s ..." %
+                          (changes["category"], ph, ollama_url), flush=True)
+                    t_llm = time.monotonic()
                     ev["explain"] = mistral_explain(run_dir, ollama_url)
+                    if ev["explain"].get("error"):
+                        print("  [live LLM] call failed: %s" % ev["explain"]["error"], flush=True)
+                    else:
+                        print("  [live LLM] Mistral 7B answered in %.1fs (eval_count=%s)" %
+                              (time.monotonic() - t_llm, ev["explain"].get("eval_count")), flush=True)
                 else:
                     ev["explain"] = rules_explain(changes)
                 ev["explain"]["source"] = explain
