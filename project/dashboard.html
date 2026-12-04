@@ -187,8 +187,11 @@
 (function(){
   var state = window.STATE || null;
   function refresh(){
-    if (state) return Promise.resolve(state);
-    return fetch('/state.json').then(function(r){return r.json();});
+    // Always re-fetch when served (the server sets Cache-Control: no-store);
+    // fall back to the baked window.STATE only when opened from disk.
+    return fetch('/state.json', {cache: 'no-store'})
+      .then(function(r){ return r.json(); })
+      .catch(function(){ return state; });
   }
   function esc(s){return String(s==null?'':s).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
   function kpis(s){
