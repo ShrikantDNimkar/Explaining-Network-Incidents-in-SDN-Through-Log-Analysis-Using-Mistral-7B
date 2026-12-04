@@ -29,6 +29,19 @@
 #                            detector replay of RUN streamed into it
 #                            (defaults: link_failure_r01, speed 10, port 8000,
 #                            explain rules). See DEMO.md for the runbook.
+#   ./group11 livedemo [RUN] [--speed N] [--port P] [--scenario S] [--explain rules|mistral] [--no-testbed]
+#                            LIVE demo for the presentation: starts the real ONOS
+#                            controller, injects ONE REAL incident into the live
+#                            Mininet ring when the OVS datapath is available (Linux
+#                            host), then runs the detector in real time and has
+#                            Mistral 7B explain every alarm LIVE via Ollama, all
+#                            streamed into the dashboard. On macOS (Docker Desktop
+#                            VM without OVS) the packet-level injection is skipped
+#                            and a recorded run is replayed instead, but detection
+#                            and the LLM explanation still run live. --no-testbed
+#                            skips the controller/testbed (dashboard + live LLM only).
+#                            Defaults: link_failure_r01, speed 10, port 8000,
+#                            explain mistral.
 #
 # If ./group11 reports "Permission denied" (zip downloads and API pushes drop
 # the executable bit): run  chmod +x group11  once, or use  bash group11 ...
@@ -61,7 +74,15 @@ demo_stop_server() {
 PKG="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJ="$PKG/project"
 ONOS_AUTH="onos:rocks"
-ONOS_BASE="http://10.0.0.10:8181/onos/v1"
+# Linux hosts can route to the bridge IP; macOS cannot, so use the published
+# port there. Override for exotic setups:   ONOS_BASE=... ./group11 <mode>
+if [ -z "${ONOS_BASE:-}" ]; then
+  if [ "$(uname -s)" = "Darwin" ]; then
+    ONOS_BASE="http://localhost:8181/onos/v1"
+  else
+    ONOS_BASE="http://10.0.0.10:8181/onos/v1"
+  fi
+fi
 OLLM="http://host.docker.internal:11434"
 LABDIR="cd /home/mininet/group11_sdn_mistral_project &&"
 NEED_SUDO=0
@@ -69,7 +90,7 @@ NEED_SUDO=0
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 ok()  { printf '\033[1;32m OK: %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31mFATAL: %s\033[0m\n' "$*" >&2; exit 1; }
-usage() { grep '^#' "$0" | sed 's/^# \{0,1\}//' | sed -n '2,60p'; exit 1; }
+usage() { grep '^#' "$0" | sed 's/^# \{0,1\}//' | sed -n '2,80p'; exit 1; }
 
 docker_bin() {   # prefer docker group, fall back to sudo
   if docker info >/dev/null 2>&1; then NEED_SUDO=0
@@ -90,16 +111,37 @@ Copy the group11 project package (v4) into the 'project' folder of this package,
 then re-run. See README.md, section 'Before the first run'."
 }
 
-host_datapath_check() {
+G11_DATAPATH_MISSING=0
+host_datapath_check() {   # sets G11_DATAPATH_MISSING=1 when absent; never fatal here
+  if [ "$(uname -s)" = "Darwin" ]; then
+    # on macOS the kernel that matters is the Docker Desktop VM's, not macOS:
+    # probe it with a privileged throwaway container.
+    local drun="docker run"
+    [ "${NEED_SUDO:-0}" -eq 1 ] && drun="sudo docker run"
+    if $drun --rm --privileged ubuntu:20.04 sh -c 'ls -d /sys/module/openvswitch >/dev/null 2>&1' >/dev/null 2>&1; then
+      ok "Docker Desktop VM kernel provides the Open vSwitch datapath (built in)"
+    else
+      # Docker Desktop 29.x linuxkit kernels no longer ship the builtin module.
+      G11_DATAPATH_MISSING=1
+      echo "   NOTE: this Docker Desktop VM kernel has no Open vSwitch datapath
+   (Docker Desktop 29.x+ no longer ships it). ONOS, check, analysis, demo and
+   livedemo work without it; experiment / livedemo packet-level injection need
+   a Linux host kernel with the module."
+    fi
+    return 0
+  fi
   if modinfo openvswitch >/dev/null 2>&1 || grep -qs openvswitch "/lib/modules/$(uname -r)/modules.builtin"; then
     sudo modprobe openvswitch 2>/dev/null || true
     ok "host kernel provides the Open vSwitch datapath"
   else
-    die "the host kernel has no Open vSwitch datapath.
-On Ubuntu/Debian:  sudo apt-get install -y linux-modules-extra-\$(uname -r) openvswitch-switch
-and re-run. (Only stock WSL2 kernels lack OVS entirely; see README.md note on WSL2.)"
+    G11_DATAPATH_MISSING=1
+    echo "   NOTE: the host kernel has no Open vSwitch datapath.
+On Ubuntu/Debian:  sudo apt-get install -y linux-modules-extra-$(uname -r) openvswitch-switch
+   Only experiment / livedemo packet-level injection need it; the other modes still work."
   fi
 }
+
+datapath_available() { [ "$G11_DATAPATH_MISSING" -eq 0 ]; }
 
 wait_onos() {
   local i
@@ -390,6 +432,11 @@ G11TXT
 mode_experiment() {
   say "mode: EXPERIMENT (full end-to-end pipeline)"
   need_project; docker_bin; host_datapath_check
+  if ! datapath_available; then
+    die "experiment needs the Open vSwitch kernel datapath (live Mininet topology).
+On Docker Desktop 29.x+ (macOS) or stock WSL2 it is unavailable; run
+'./group11 livedemo' instead, or run experiment on a Linux host with the module."
+  fi
   say "building/starting the testbed (first build takes a few minutes)"
   dc up -d --build
   wait_onos
@@ -538,6 +585,135 @@ mode_demo() {
   demo_stop_server
 }
 
+
+# ----------------------------------------------------------- live demo ------
+# Real-time demo for the presentation: start the real ONOS controller; if the
+# host has the OVS datapath, inject ONE real incident into the live Mininet ring
+# and capture its evidence fresh; then replay the run through the evidence-only
+# detector in real time and let Mistral 7B explain every alarm LIVE via Ollama,
+# streamed into the dashboard. On macOS (Docker Desktop VM without OVS) the
+# packet-level injection is skipped and a recorded run is replayed instead, but
+# detection and the LLM explanation still run live.
+mode_livedemo() {
+  need_project
+  command -v python3 >/dev/null 2>&1 || die "host python3 is required for the live demo"
+  shift
+  local run="" speed=10 port=8000 scenario=link_failure explain=mistral no_testbed=0 a
+  while [ $# -gt 0 ]; do
+    a="$1"; shift
+    case "$a" in
+      --speed)      speed="$1"; shift ;;
+      --speed=*)    speed="${a#--speed=}" ;;
+      --port)       port="$1"; shift ;;
+      --port=*)     port="${a#--port=}" ;;
+      --scenario)   scenario="$1"; shift ;;
+      --scenario=*) scenario="${a#--scenario=}" ;;
+      --explain)    explain="$1"; shift ;;
+      --explain=*)  explain="${a#--explain=}" ;;
+      --no-testbed) no_testbed=1 ;;
+      *)            run="$a" ;;
+    esac
+  done
+  local ollama_url="${OLLAMA_URL:-http://127.0.0.1:11434}"
+  if [ "$explain" = "mistral" ]; then
+    if ! curl -sS -m 5 --noproxy '*' "$ollama_url/api/tags" 2>/dev/null | grep -q mistral; then
+      die "Mistral via Ollama is not reachable at $ollama_url (needed for --explain mistral).
+Start Ollama and pull the model first (ollama serve; ollama pull mistral), or on
+Linux: ./group11 setup-ollama. Use --explain rules to skip the LLM."
+    fi
+    ok "Ollama reachable at $ollama_url, mistral present (live LLM explanations enabled)"
+  fi
+  if [ "$no_testbed" -eq 1 ]; then
+    echo "   NOTE: --no-testbed: skipping controller/testbed; dashboard + live replay only"
+    run="${scenario}_r01"
+  else
+    docker_bin
+    host_datapath_check
+    say "starting the real testbed: ONOS controller + lab container"
+    dc up -d --build
+    wait_onos
+    activate_onos
+    ok "ONOS controller LIVE (GUI: http://localhost:8181, onos/rocks; lab SSH: ssh -p 2222 mininet@localhost)"
+    if datapath_available; then
+      say "OVS datapath present: injecting ONE REAL '$scenario' incident into the live ring now (about 2-3 min)"
+      rm -rf "$PROJ/runs_live"
+      dc exec -u root sdn-lab bash -c \
+        "$LABDIR mn -c >/dev/null 2>&1; RUNS_DIR=runs_live python3 -u run_experiment.py --scenario $scenario --runs 1" 2>&1 | tail -12
+      run="runs_live/${scenario}_r01"
+      if [ ! -d "$PROJ/$run" ]; then
+        die "live injection did not produce $run (see output above)"
+      fi
+      dc exec -u root sdn-lab bash -c "$LABDIR python3 preprocess_logs.py $run" 2>&1 | tail -2
+      ok "live incident captured fresh into $run (raw telemetry + ground truth, not recorded evidence)"
+    else
+      echo "   NOTE: no OVS datapath on this host, so the packet-level injection is skipped
+   here (Docker Desktop 29.x VM). Detection and the LLM explanation below still
+   run LIVE on replayed evidence. For the full live injection, run livedemo on
+   the Linux host (stock Ubuntu/Debian kernel or the custom WSL2 kernel)."
+      run="${scenario}_r01"
+    fi
+  fi
+  case "$run" in
+    */*) runpath="$run" ;;
+    *)   runpath="runs/$run" ;;
+  esac
+  [ -d "$PROJ/$runpath" ] || die "run '$runpath' not found under $PROJ (recorded runs live in project/runs/<scenario>_rNN)"
+  cd "$PROJ"
+  local live_file="$runpath/live_events.ndjson"
+  rm -f "$live_file"
+  say "dashboard on http://127.0.0.1:$port + live replay of $runpath (${speed}x, --explain $explain)"
+  local old_pids=""
+  if command -v pgrep >/dev/null 2>&1; then
+    old_pids="$(pgrep -f "console.py serve.*--port $port" 2>/dev/null || true)"
+  fi
+  if [ -n "$old_pids" ]; then
+    say "stopping leftover demo server on port $port (pid $old_pids)"
+    kill $old_pids 2>/dev/null || true
+    sleep 1
+  fi
+  python3 console.py serve --runs runs --port "$port" --live "$live_file" &
+  DEMO_SERVER_PID=$!
+  trap demo_stop_server EXIT
+  trap 'demo_stop_server; exit 130' INT
+  trap 'demo_stop_server; exit 143' TERM
+  # --noproxy '*': a proxy env var (common on university Macs) must not
+  # reroute the localhost health check through the proxy. Retry for up to
+  # ~20 s so a slow first start cannot fail the demo.
+  local up=""
+  for _ in 1 2 3 4 5 6 7 8; do
+    if curl -sS -m 5 --noproxy '*' "http://127.0.0.1:$port/state.json" >/dev/null 2>&1; then
+      up=1; break
+    fi
+    sleep 2
+  done
+  [ -n "$up" ] \
+    || die "dashboard did not come up on port $port; try: ./group11 livedemo --port 8001"
+  say "replaying $runpath through the evidence-only detector in real time; every alarm is explained LIVE by Mistral 7B"
+  python3 console.py replay "$runpath" --speed "$speed" --explain "$explain" --ollama "$ollama_url"
+  say "explanations produced live during the replay:"
+  python3 - "$live_file" <<'G11PY'
+import json, sys
+for line in open(sys.argv[1]):
+    line = line.strip()
+    if not line:
+        continue
+    ev = json.loads(line)
+    if ev.get("alarm"):
+        ex = ev.get("explain") or {}
+        print("\n--- alarm: %s @ %s (t=%ss, explained by %s) ---" %
+              (ev.get("category"), ev.get("phase"), ev.get("t"), ex.get("source", "?")))
+        if ex.get("error"):
+            print("  LLM call failed:", ex["error"])
+        elif ex.get("raw"):
+            print("  " + ex["raw"][:600].replace("\n", "\n  "))
+        else:
+            print("  " + json.dumps({k: v for k, v in ex.items() if k != "raw"}, default=str)[:600])
+G11PY
+  ok "dashboard is live at http://127.0.0.1:$port - open it in a browser now (Ctrl+C stops the server)"
+  wait "$DEMO_SERVER_PID" 2>/dev/null || true
+  demo_stop_server
+}
+
 case "${1:-}" in
   experiment)      mode_experiment ;;
   analysis)        mode_analysis ;;
@@ -551,5 +727,6 @@ case "${1:-}" in
   sec-audit)       mode_sec_audit "$@" ;;
   telemetry)       mode_telemetry "$@" ;;
   demo)            mode_demo "$@" ;;
+  livedemo)        mode_livedemo "$@" ;;
   *)               usage ;;
 esac
