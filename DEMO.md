@@ -94,6 +94,12 @@ detection and the live Mistral explanations still run. If Docker misbehaves
 on demo day: `./group11 livedemo --no-testbed --explain mistral` (dashboard
 + live LLM only, no containers). Ctrl+C stops the server.
 
+While it runs, open http://127.0.0.1:8000 and watch the **Live operations**
+panel at the top: it refreshes every second and shows the phase timeline
+lighting up, the ring topology with the failed link in red, one card per
+alarm with the Mistral 7B explanation and its latency, live KPIs, and a
+tail of the console output (the `[live LLM]` lines) for the projector.
+
 ## Fallbacks
 
 | Situation | Fix |

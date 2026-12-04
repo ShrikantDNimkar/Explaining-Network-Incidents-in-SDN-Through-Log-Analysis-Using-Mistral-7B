@@ -9,10 +9,12 @@ New component (Group 11 enhancement). Three subcommands, standard library only:
       local Ollama model for an explanation, and append every event as one
       JSON line to the output NDJSON file (default: RUN_DIR/live_events.ndjson).
 
-  serve [--runs runs] [--port 8000] [--live FILE]
+  serve [--runs runs] [--port 8000] [--live FILE] [--log FILE]
       Serve dashboard.html on localhost and keep /state.json fresh. Pass
       --live RUN_DIR/live_events.ndjson to stream replay events into the
-      dashboard while `replay` is running in another terminal.
+      dashboard while `replay` is running in another terminal, and --log
+      RUN_DIR/livedemo_console.log to tail the console output (the [live LLM]
+      lines) into the dashboard's Live operations panel.
 
   render [--runs runs] [--out dashboard.html]
       Bake the whole campaign state into one self-contained dashboard.html
@@ -220,6 +222,7 @@ def replay(run_dir, speed=10.0, explain="rules", out_path=None, ollama_url=None)
                           (changes["category"], ph, ollama_url), flush=True)
                     t_llm = time.monotonic()
                     ev["explain"] = mistral_explain(run_dir, ollama_url)
+                    ev["explain"]["llm_s"] = round(time.monotonic() - t_llm, 1)
                     if ev["explain"].get("error"):
                         print("  [live LLM] call failed: %s" % ev["explain"]["error"], flush=True)
                     else:
@@ -302,7 +305,7 @@ def campaign_state(runs_dir, live_file=None):
 
 # ---------------------------------------------------------------- serve
 
-def serve(runs_dir, port, live_file):
+def serve(runs_dir, port, live_file, log_file=None):
     runs_dir = Path(runs_dir)
     page = (HERE / "dashboard.html").read_text(encoding="utf-8")
     # Build the campaign state once at startup; per-request we only refresh
@@ -331,6 +334,11 @@ def serve(runs_dir, port, live_file):
                                      Path(live_file).read_text().splitlines() if l.strip()]
                 else:
                     state.pop("live", None)
+                if log_file and Path(log_file).exists():
+                    lines = Path(log_file).read_text(errors="replace").splitlines()
+                    state["log_tail"] = lines[-40:]
+                else:
+                    state.pop("log_tail", None)
                 self._send(json.dumps(state).encode(), "application/json")
             else:
                 self.send_response(404)
@@ -369,6 +377,7 @@ def main():
     ps.add_argument("--runs", default="runs")
     ps.add_argument("--port", type=int, default=8000)
     ps.add_argument("--live", default=None, help="NDJSON file with replay events")
+    ps.add_argument("--log", default=None, help="console log file tailed into the dashboard")
     pe = sub.add_parser("render", help="bake a self-contained dashboard.html")
     pe.add_argument("--runs", default="runs")
     pe.add_argument("--out", default="dashboard.html")
@@ -381,7 +390,7 @@ def main():
                ", ".join("%s@%s" % (e["category"], e["phase"]) for e in alarms) or "none"))
         print("Events written to %s" % (args.out or (Path(args.run_dir) / "live_events.ndjson")))
     elif args.cmd == "serve":
-        serve(args.runs, args.port, args.live)
+        serve(args.runs, args.port, args.live, args.log)
     elif args.cmd == "render":
         render(args.runs, args.out)
 

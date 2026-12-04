@@ -35,9 +35,13 @@
 #                            Mininet ring when the OVS datapath is available (Linux
 #                            host), then runs the detector in real time and has
 #                            Mistral 7B explain every alarm LIVE via Ollama, all
-#                            streamed into the dashboard. On macOS (Docker Desktop
-#                            VM without OVS) the packet-level injection is skipped
-#                            and a recorded run is replayed instead, but detection
+#                            streamed into the dashboard's Live operations panel
+#                            (phase timeline, ring topology with the failed link
+#                            in red, alarm cards with the LLM explanation and its
+#                            latency, plus a tail of the console output). On macOS
+#                            (Docker Desktop VM without OVS) the packet-level
+#                            injection is skipped and a recorded run is replayed
+#                            instead, but detection
 #                            and the LLM explanation still run live. --no-testbed
 #                            skips the controller/testbed (dashboard + live LLM only).
 #                            Defaults: link_failure_r01, speed 10, port 8000,
@@ -550,6 +554,8 @@ mode_demo() {
   python3 grounding_check.py --runs runs 2>&1 | tail -6
   say "demo step 4/4: dashboard on http://127.0.0.1:$port + live replay of $run (${speed}x, --explain $explain)"
   rm -f "runs/$run/live_events.ndjson"
+  local console_log="runs/$run/demo_console.log"
+  rm -f "$console_log"
   # stop a leftover demo server on this port from an earlier interrupted run,
   # otherwise the new server cannot bind and the health check would be answered
   # by the stale one
@@ -562,7 +568,7 @@ mode_demo() {
     kill $old_pids 2>/dev/null || true
     sleep 1
   fi
-  python3 console.py serve --runs runs --port "$port" --live "runs/$run/live_events.ndjson" &
+  python3 console.py serve --runs runs --port "$port" --live "runs/$run/live_events.ndjson" --log "$console_log" &
   DEMO_SERVER_PID=$!
   trap demo_stop_server EXIT
   trap 'demo_stop_server; exit 130' INT
@@ -579,7 +585,7 @@ mode_demo() {
   done
   [ -n "$up" ] \
     || die "dashboard did not come up on port $port; try: ./group11 demo $run --port 8001"
-  python3 console.py replay "runs/$run" --speed "$speed" --explain "$explain"
+  python3 -u console.py replay "runs/$run" --speed "$speed" --explain "$explain" 2>&1 | tee "$console_log"
   ok "dashboard is live at http://127.0.0.1:$port - open it in a browser now (Ctrl+C stops the server)"
   wait "$DEMO_SERVER_PID" 2>/dev/null || true
   demo_stop_server
@@ -661,6 +667,8 @@ Linux: ./group11 setup-ollama. Use --explain rules to skip the LLM."
   cd "$PROJ"
   local live_file="$runpath/live_events.ndjson"
   rm -f "$live_file"
+  local console_log="$runpath/livedemo_console.log"
+  rm -f "$console_log"
   say "dashboard on http://127.0.0.1:$port + live replay of $runpath (${speed}x, --explain $explain)"
   local old_pids=""
   if command -v pgrep >/dev/null 2>&1; then
@@ -671,7 +679,7 @@ Linux: ./group11 setup-ollama. Use --explain rules to skip the LLM."
     kill $old_pids 2>/dev/null || true
     sleep 1
   fi
-  python3 console.py serve --runs runs --port "$port" --live "$live_file" &
+  python3 console.py serve --runs runs --port "$port" --live "$live_file" --log "$console_log" &
   DEMO_SERVER_PID=$!
   trap demo_stop_server EXIT
   trap 'demo_stop_server; exit 130' INT
@@ -689,9 +697,9 @@ Linux: ./group11 setup-ollama. Use --explain rules to skip the LLM."
   [ -n "$up" ] \
     || die "dashboard did not come up on port $port; try: ./group11 livedemo --port 8001"
   say "replaying $runpath through the evidence-only detector in real time; every alarm is explained LIVE by Mistral 7B"
-  python3 console.py replay "$runpath" --speed "$speed" --explain "$explain" --ollama "$ollama_url"
+  python3 -u console.py replay "$runpath" --speed "$speed" --explain "$explain" --ollama "$ollama_url" 2>&1 | tee "$console_log"
   say "explanations produced live during the replay:"
-  python3 - "$live_file" <<'G11PY'
+  python3 -u - "$live_file" 2>&1 <<'G11PY' | tee -a "$console_log"
 import json, sys
 for line in open(sys.argv[1]):
     line = line.strip()

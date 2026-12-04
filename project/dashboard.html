@@ -43,6 +43,29 @@
   .ok{color:var(--accent)}
   #live{border-left:4px solid var(--accent);padding:4px 12px;margin:8px 0;
         font:12.5px "Source Code Pro",monospace;max-height:220px;overflow:auto;background:var(--surface);border-radius:0 8px 8px 0}
+  #liveops{display:none;border-left:4px solid var(--bad)}
+  .live-badge{display:inline-block;background:var(--bad);color:#fff;border-radius:99px;
+        padding:2px 10px;font:700 11px "Source Code Pro",monospace;letter-spacing:.12em;
+        animation:pulse 1.1s infinite;vertical-align:middle;margin-left:8px}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+  .lkpis{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}
+  .lkpi{background:var(--surface);border:1px solid var(--hair);border-radius:8px;padding:6px 10px;min-width:118px}
+  .lkpi .v{font-size:18px;font-weight:700;color:var(--accent);letter-spacing:-.02em}
+  .lkpi .l{font:10px "Source Code Pro",monospace;color:var(--muted)}
+  .phasebar{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 12px}
+  .phase{font:11px "Source Code Pro",monospace;border:1px solid var(--hair);border-radius:99px;
+        padding:3px 10px;color:var(--muted);background:#fff}
+  .phase.done{background:var(--surface);color:var(--text)}
+  .phase.now{border-color:var(--accent);color:var(--accent);font-weight:700;animation:pulse 1.1s infinite}
+  .livegrid{display:grid;grid-template-columns:300px 1fr;gap:16px;align-items:start}
+  .alarm-card{border:1px solid #F5C6C2;background:#FFF8F7;border-radius:10px;padding:10px 12px;margin:8px 0}
+  .alarm-card h3{margin:0 0 6px;font-size:13px;color:var(--bad)}
+  .alarm-card .row{font:12.5px "Source Code Pro",monospace;margin:3px 0;word-break:break-word}
+  .alarm-card .lbl{color:var(--muted)}
+  .alarm-card ul{margin:4px 0 4px 18px;padding:0;font:12.5px "Source Code Pro",monospace}
+  #livelog{font:11.5px "Source Code Pro",monospace;background:#171722;color:#D8F3DC;border-radius:8px;
+        padding:10px 12px;max-height:210px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+  #livelog .llm{color:#7BD88F;font-weight:700}
   svg text{font-family:"Source Code Pro",monospace}
   .legend{font:11px "Source Code Pro",monospace;color:var(--muted);margin-top:6px}
   footer{color:var(--muted);font:11px "Source Code Pro",monospace;padding:12px 28px;border-top:1px solid var(--hair)}
@@ -56,6 +79,20 @@
 </header>
 <main>
   <div class="kpis" id="kpis"></div>
+  <div class="card" id="liveops">
+    <h2>Live operations <span class="live-badge">LIVE</span></h2>
+    <div class="lkpis" id="lkpis"></div>
+    <div class="phasebar" id="phasebar"></div>
+    <div class="livegrid">
+      <div>
+        <svg id="livetopo" viewBox="0 0 340 240" width="100%"></svg>
+        <div class="legend">live ring: links and switches hit by the alarms so far turn red</div>
+      </div>
+      <div id="livealarms"></div>
+    </div>
+    <h2 style="margin-top:12px">Console output (background)</h2>
+    <div id="livelog" class="mono"></div>
+  </div>
   <div class="grid">
     <div>
       <div class="card">
@@ -134,33 +171,37 @@
     }).join('');
     document.getElementById('gen').textContent = s.generated||'';
   }
-  function topo(s, run){
-    var svg = document.getElementById('topo');
-    if(!s.topology){svg.innerHTML='';return;}
-    var sw = s.topology.switches, pos = {};
+  function drawTopo(svg, topology, badL, badD){
+    if(!topology){svg.innerHTML='';return;}
+    var sw = topology.switches, pos = {};
     var cx=170, cy=120, r=78;
     sw.forEach(function(name,i){
       var a = -Math.PI/2 + i*2*Math.PI/sw.length;
       pos[name] = [cx+r*Math.cos(a), cy+r*Math.sin(a)];
     });
     var out = [];
-    var bad = {};
-    if(run) run.phases.forEach(function(p){
-      (p.absent_links||[]).forEach(function(l){bad[l]=1;});
-      (p.unavailable_devices||[]).forEach(function(d){bad[d]=1;});
-    });
-    s.topology.links.forEach(function(l){
+    topology.links.forEach(function(l){
       var p = l.split('-'), a=pos[p[0]], b=pos[p[1]];
-      var col = bad[l] ? '#B3261E' : '#ABAAA1';
-      out.push('<line x1="'+a[0]+'" y1="'+a[1]+'" x2="'+b[0]+'" y2="'+b[1]+'" stroke="'+col+'" stroke-width="'+(bad[l]?4:2)+'"/>');
+      var bad = badL[l];
+      out.push('<line x1="'+a[0]+'" y1="'+a[1]+'" x2="'+b[0]+'" y2="'+b[1]+'" stroke="'+(bad?'#B3261E':'#ABAAA1')+'" stroke-width="'+(bad?4:2)+'"/>');
     });
     sw.forEach(function(name){
-      var p=pos[name], col = bad[name] ? '#B3261E' : '#0F766E';
-      out.push('<circle cx="'+p[0]+'" cy="'+p[1]+'" r="17" fill="'+col+'"/>');
-      out.push('<text x="'+p[0]+'" y="'+p[1]+4+'" fill="#fff" font-size="11" text-anchor="middle">'+name+'</text>');
+      var p=pos[name], bad=badD[name];
+      out.push('<circle cx="'+p[0]+'" cy="'+p[1]+'" r="17" fill="'+(bad?'#B3261E':'#0F766E')+'"/>');
+      out.push('<text x="'+p[0]+'" y="'+(p[1]+4)+'" fill="#fff" font-size="11" text-anchor="middle">'+name+'</text>');
     });
-    out.push('<text x="'+cx+'" y="'+(cy+4)+'" font-size="10" fill="#6F6F84" text-anchor="middle">'+s.topology.hosts+' hosts</text>');
+    out.push('<text x="'+cx+'" y="'+(cy+4)+'" font-size="10" fill="#6F6F84" text-anchor="middle">'+topology.hosts+' hosts</text>');
     svg.innerHTML = out.join('');
+  }
+  function topo(s, run){
+    var svg = document.getElementById('topo');
+    if(!s.topology){svg.innerHTML='';return;}
+    var badL = {}, badD = {};
+    if(run) run.phases.forEach(function(p){
+      (p.absent_links||[]).forEach(function(l){badL[l]=1;});
+      (p.unavailable_devices||[]).forEach(function(d){badD[d]=1;});
+    });
+    drawTopo(svg, s.topology, badL, badD);
     document.getElementById('topo-legend').textContent =
       'wiring: ' + Object.keys(s.topology.wiring).slice(0,4).map(function(k){return k+'->'+s.topology.wiring[k];}).join(', ') + ' …';
   }
@@ -269,9 +310,89 @@
         (e.explain?' · explain['+e.explain.source+']: '+esc((e.explain.category||e.explain.network_impact||'').slice(0,60)):'' )+'</div>';
     }).join('');
   }
+  var PHASES = ['baseline','post_inject_10s','post_inject_30s','post_inject_50s','recovery'];
+  function kv(l,v){ return '<div class="row"><span class="lbl">'+esc(l)+':</span> '+esc(v==null?'':v)+'</div>'; }
+  function alarmCard(e){
+    var ex = e.explain||{}, c = e.changes||{};
+    var html = '<div class="alarm-card"><h3>ALARM: '+esc(e.category)+' @ '+esc(e.phase)+' (t='+e.t+'s)</h3>';
+    if(c.absent_links && c.absent_links.length) html += kv('absent links', c.absent_links.join(', '));
+    if(c.unavailable_devices && c.unavailable_devices.length) html += kv('devices down', c.unavailable_devices.join(', '));
+    if(c.missing_hosts) html += kv('missing hosts', c.missing_hosts);
+    var parsed = null;
+    if(ex.source==='mistral' && ex.raw){ try{ parsed = JSON.parse(ex.raw); }catch(_){ parsed=null; } }
+    if(parsed){
+      if(parsed.incident_category) html += kv('category (Mistral 7B)', parsed.incident_category);
+      var imp = parsed.network_impact;
+      if(imp && typeof imp==='object'){
+        var parts=[];
+        if(imp.devices_affected) parts.push('devices: '+imp.devices_affected.join(', '));
+        if(imp.link_down) parts.push('link down: '+imp.link_down.join(', '));
+        if(imp.host_ips_affected) parts.push('hosts: '+imp.host_ips_affected.join(', '));
+        if(parts.length) html += kv('network impact', parts.join(' · '));
+      } else if(imp){ html += kv('network impact', imp); }
+      if(parsed.likely_cause) html += kv('likely cause', parsed.likely_cause);
+      if(parsed.operator_checks && parsed.operator_checks.length){
+        html += '<div class="row"><span class="lbl">operator checks:</span></div><ul>'+
+          parsed.operator_checks.map(function(x){return '<li>'+esc(x)+'</li>';}).join('')+'</ul>';
+      }
+      html += '<div class="row"><span class="lbl">answered live by Mistral 7B in '+(ex.llm_s!=null?ex.llm_s+'s':'?')+
+              (ex.eval_count?' · '+ex.eval_count+' tokens generated':'')+' (temperature 0, format json)</span></div>';
+    } else if(ex.error){
+      html += kv('LLM call failed', ex.error);
+    } else {
+      html += kv('category', ex.category);
+      html += kv('network impact', ex.network_impact);
+      html += kv('likely cause', ex.likely_cause);
+      if(ex.evidence && ex.evidence.length) html += kv('evidence', ex.evidence.join('; '));
+      if(ex.operator_checks && ex.operator_checks.length){
+        html += '<div class="row"><span class="lbl">operator checks:</span></div><ul>'+
+          ex.operator_checks.map(function(x){return '<li>'+esc(x)+'</li>';}).join('')+'</ul>';
+      }
+      html += '<div class="row"><span class="lbl">deterministic rules explanation (hot path)</span></div>';
+    }
+    return html + '</div>';
+  }
+  function liveOps(s){
+    var card = document.getElementById('liveops');
+    var evs = s.live||[];
+    if(!evs.length){card.style.display='none';return;}
+    card.style.display='block';
+    var alarms = evs.filter(function(e){return e.alarm;});
+    var llm = alarms.filter(function(e){return e.explain && e.explain.source==='mistral' && !e.explain.error;});
+    var last = evs[evs.length-1];
+    var lastLlm = null;
+    for(var i=alarms.length-1;i>=0;i--){
+      if(alarms[i].explain && alarms[i].explain.llm_s!=null){ lastLlm = alarms[i].explain.llm_s; break; }
+    }
+    document.getElementById('lkpis').innerHTML = [
+      [last.t+'s','replay elapsed'],
+      [evs.length+'/'+PHASES.length,'phases replayed'],
+      [alarms.length,'alarms detected'],
+      [llm.length,'live LLM explanations'],
+      [lastLlm==null?'n/a':lastLlm+'s','last Mistral answer']
+    ].map(function(k){return '<div class="lkpi"><div class="v">'+esc(k[0])+'</div><div class="l">'+esc(k[1])+'</div></div>';}).join('');
+    var seen = {};
+    evs.forEach(function(e){seen[e.phase]=1;});
+    document.getElementById('phasebar').innerHTML = PHASES.map(function(p){
+      return '<span class="'+(p===last.phase?'phase now':(seen[p]?'phase done':'phase'))+'">'+p+'</span>';
+    }).join('');
+    var badL = {}, badD = {};
+    alarms.forEach(function(e){
+      var c = e.changes||{};
+      (c.absent_links||[]).forEach(function(l){badL[l]=1;});
+      (c.unavailable_devices||[]).forEach(function(d){badD[d]=1;});
+    });
+    drawTopo(document.getElementById('livetopo'), s.topology, badL, badD);
+    document.getElementById('livealarms').innerHTML = alarms.slice(-6).reverse().map(alarmCard).join('');
+    var log = document.getElementById('livelog');
+    log.innerHTML = (s.log_tail||[]).map(function(l){
+      return /live LLM/.test(l) ? '<span class="llm">'+esc(l)+'</span>' : esc(l);
+    }).join('\n');
+    log.scrollTop = log.scrollHeight;
+  }
   var current = 0;
   function fill(s){
-    kpis(s); gsummary(s); telemetry(s); live(s);
+    kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s);
     var sel = document.getElementById('runsel');
     sel.innerHTML = s.runs.map(function(r,i){return '<option value="'+i+'">'+r.run_id+'</option>';}).join('');
     sel.value = current;
@@ -287,7 +408,7 @@
     if(s.runs.length) showRun(s, s.runs[current]);
   }
   function tick(){
-    refresh().then(function(s){ state=s; fill(s); }).catch(function(){}).then(function(){ setTimeout(tick, 1500); });
+    refresh().then(function(s){ state=s; fill(s); }).catch(function(){}).then(function(){ setTimeout(tick, 1000); });
   }
   tick();
 })();

@@ -108,6 +108,17 @@ every alarm LIVE via Ollama, streamed into the dashboard:
     ./group11 livedemo --scenario switch_failure --speed 5 --port 8000
     ./group11 livedemo --no-testbed --explain mistral    # no controller: dashboard + live LLM only
 
+While the replay runs, the dashboard shows a **Live operations** panel that
+updates every second: a LIVE badge, replay KPIs (elapsed, phases replayed,
+alarms, live LLM explanations, last Mistral answer latency), the five-phase
+timeline lighting up as it is replayed, the ring topology with every failed
+link/switch from the alarms so far drawn in red, one card per alarm with the
+full Mistral 7B explanation (category, impact, likely cause, operator checks,
+tokens generated and seconds taken), and a dark tail of the console output
+(the `[live LLM]` lines) so the background work is visible on the projector
+too. The raw event stream stays in the "Live replay events" card, and the
+full output is also saved to `project/runs/<run>/livedemo_console.log`.
+
 On macOS (Docker Desktop 29.x VM has no OVS datapath) the packet-level
 injection is skipped automatically and a recorded run is replayed instead,
 but the detection and the Mistral 7B explanations still run live (Ollama on
