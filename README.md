@@ -94,6 +94,26 @@ script lines, timings and fallbacks. If `./group11` reports
 "Permission denied" (zip downloads drop the executable bit), run
 `chmod +x group11` once or use `bash group11 demo`.
 
+### Live demo with a fresh incident (livedemo)
+
+For the strongest "see it running live" effect, `livedemo` starts the real
+ONOS controller, and when the host has the Open vSwitch kernel datapath
+(Linux host: stock Ubuntu/Debian kernel or the custom WSL2 kernel) it injects
+ONE REAL incident into the live Mininet ring and captures its evidence fresh
+into `project/runs_live/` (takes about 2-3 minutes). It then replays that run
+through the evidence-only detector in real time and has Mistral 7B explain
+every alarm LIVE via Ollama, streamed into the dashboard:
+
+    ./group11 livedemo                                   # link_failure, live Mistral explanations
+    ./group11 livedemo --scenario switch_failure --speed 5 --port 8000
+    ./group11 livedemo --no-testbed --explain mistral    # no controller: dashboard + live LLM only
+
+On macOS (Docker Desktop 29.x VM has no OVS datapath) the packet-level
+injection is skipped automatically and a recorded run is replayed instead,
+but the detection and the Mistral 7B explanations still run live (Ollama on
+the Mac host, fast on Apple Metal). `--no-testbed` skips the controller
+entirely, which is also the fallback if Docker misbehaves on demo day.
+
 ## What each mode does
 
 | Mode | Steps |

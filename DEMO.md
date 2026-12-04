@@ -75,6 +75,25 @@ actual Karaf log lines."
   couple of seconds of each replayed phase.
 - Total demo: about 3-5 minutes including talking.
 
+## Variant: livedemo (real controller + live LLM explanations)
+
+If you want the audience to see a fresh incident, not a replay:
+
+    ./group11 livedemo                       # default: link_failure, live Mistral 7B explanations
+
+What happens: the real ONOS controller starts (GUI http://localhost:8181);
+on a Linux host with the OVS datapath (your WSL2 machine) it then injects one
+REAL link failure into the live Mininet ring and captures fresh evidence into
+project/runs_live/ (~2-3 min); the detector then replays the run in real time
+and Mistral 7B (Ollama on the host) explains every alarm LIVE, printed in the
+terminal and streamed into the dashboard at http://127.0.0.1:8000.
+
+On the Mac (Docker Desktop 29.x VM has no OVS datapath) the injection is
+skipped with a NOTE and a recorded run is replayed instead, but the live
+detection and the live Mistral explanations still run. If Docker misbehaves
+on demo day: `./group11 livedemo --no-testbed --explain mistral` (dashboard
++ live LLM only, no containers). Ctrl+C stops the server.
+
 ## Fallbacks
 
 | Situation | Fix |
