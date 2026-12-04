@@ -1,0 +1,97 @@
+# Live demo runbook (Group 11, presentation day)
+
+Project: Explaining Network Incidents in SDN Through Log Analysis Using Mistral 7B
+Team: Eris Mustafa, Shrikant Nimkar - Security of SDN, Universite du Luxembourg
+
+The demo shows the actual implementation running on the recorded 30-run
+campaign. It needs only host python3 and the checked-out repository; the
+Docker testbed and Ollama stay down (use `--explain mistral` only if Ollama
+is running, and expect minutes per call on CPU).
+
+## 60 seconds before going on stage
+
+```bash
+cd ~/group11-git
+git checkout main && git pull                 # PR #1 is merged on main
+chmod +x group11                              # once, if the exec bit was lost
+cd project && python3 test_enhancements.py   # expect: Ran 18 tests ... OK
+```
+
+If `./group11` says "Permission denied", use `bash group11 ...` instead.
+
+## The one command
+
+```bash
+./group11 demo                                # from the repo root
+# or with options:
+./group11 demo switch_failure_r02 --speed 5 --port 8000
+```
+
+It runs four steps, printing each one:
+
+1. **Self-tests**: 18 unittest checks against the recorded runs (wiring map,
+   quote matching, detector categories, telemetry, security audit). Ends with
+   `Ran 18 tests ... OK`.
+2. **Security audit gate**: `security_audit.py` lists the package findings
+   (Docker socket mount, privileged container, published ports, default
+   `onos:rocks`, Ollama on all interfaces) with fixes. Exit 1 is expected
+   while HIGH findings are present; say so out loud, it is the point of the
+   gate.
+3. **Grounding verifier**: checks all 90 analyst answers against the raw
+   evidence and prints the per-condition summary (schema ok, log quotes
+   verbatim, contradicted link claims, wiring-map catches).
+4. **Dashboard + live replay**: starts the console dashboard on
+   http://127.0.0.1:8000 and replays `runs/link_failure_r01` through the
+   evidence-only detector at 10x speed, streaming events into the dashboard.
+
+## What to show in the browser (http://127.0.0.1:8000)
+
+- KPI row: 30 recorded runs, verbatim log quotes, contradicted link claims,
+  wiring catches, live replay alarms (the counter ticks up during the replay).
+- Topology card: the s1-s2 link and its endpoints turn red while the alarm is
+  active, then back when the recovery phase is replayed.
+- Run list / dropdown: pick `link_failure_r01`. Phase chips go red phase by
+  phase (baseline, post_inject_10s, ... recovery) as the replay progresses.
+- Probe chart: loss % and avg RTT across the run's probes.
+- "Live replay events" panel (left column): each phase streams in with its
+  detected category and the rule-based explanation (impact, likely cause,
+  operator checks).
+- Grounding tables: per-run verdicts for the selected run and the summary over
+  all 90 answers.
+- Resource telemetry card appears once `runs/telemetry.csv` has rows (run
+  `./group11 telemetry call ...` beforehand on the demo machine if you want
+  this card populated).
+
+Suggested line for the audience: "This is the code we wrote running on the
+evidence we collected: the detector reads only the raw ONOS/OVS/probe data,
+never the ground truth, and the verifier checks every LLM quote against the
+actual Karaf log lines."
+
+## Timings
+
+- Steps 1-3 take under a minute.
+- Step 4 replay of link_failure_r01 at speed 10 takes about 10-15 seconds of
+  wall clock; the dashboard polls every 1.5 s, so alarms appear within a
+  couple of seconds of each replayed phase.
+- Total demo: about 3-5 minutes including talking.
+
+## Fallbacks
+
+| Situation | Fix |
+|---|---|
+| `./group11`: Permission denied | `chmod +x group11` once, or `bash group11 demo` |
+| Port 8000 busy | `./group11 demo --port 8001` |
+| Want a different scenario live | `./group11 demo congestion_r02 --speed 5` (any run under `project/runs/`) |
+| Want Mistral explanations live | Ollama running with the model pulled, then `./group11 demo --explain mistral`; on CPU each explanation takes minutes, so keep `--explain rules` (default) on stage |
+| Projector machine has no repo | `git clone` the repo, `git checkout main`, then the 60-second prep above |
+| Dashboard shows no live events | make sure you started via `./group11 demo` (it passes `--live`); manual variant: `./group11 console serve --runs runs --live runs/link_failure_r01/live_events.ndjson --port 8000` in one terminal, `./group11 console replay runs/link_failure_r01 --speed 10 --explain rules` in another |
+
+## After the demo
+
+```bash
+pkill -f "console.py serve"                  # stop the dashboard (if not Ctrl+C'd)
+rm -f project/runs/link_failure_r01/live_events.ndjson   # remove the demo artifact
+```
+
+Everything the demo reads is committed in the repository (`project/runs/`),
+so the demo is reproducible on any machine with python3.
