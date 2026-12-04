@@ -49,6 +49,8 @@
 #
 # If ./group11 reports "Permission denied" (zip downloads and API pushes drop
 # the executable bit): run  chmod +x group11  once, or use  bash group11 ...
+# If it recurs after every git pull, also run  git config core.fileMode false
+# in the clone so git stops resetting the mode on checkout.
 #
 # Modes are resumable: families/calls already completed are skipped, so an
 # interrupted run continues where it stopped when you re-run the command.

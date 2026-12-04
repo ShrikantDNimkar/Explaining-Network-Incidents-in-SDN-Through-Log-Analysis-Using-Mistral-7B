@@ -170,7 +170,7 @@ project/             project scripts, recorded 30-run evidence and results
 
 | Symptom | Fix |
 |---|---|
-| `./group11`: Permission denied | the executable bit was dropped (zip download or API push); run `chmod +x group11` once, or invoke with `bash group11 ...`. |
+| `./group11`: Permission denied | the executable bit was dropped (zip download or API push); run `chmod +x group11` once, or invoke with `bash group11 ...`; if it recurs after pulls, `git config core.fileMode false` in the clone |
 | `host kernel has no Open vSwitch datapath` | `sudo apt-get install -y linux-modules-extra-$(uname -r) openvswitch-switch` and re-run. |
 | Port 8181 or 2222 already in use | edit the `ports:` lines in `docker-compose.yml`. |
 | `Ollama is installed but still unreachable` | ensure `OLLAMA_HOST=0.0.0.0` (systemd override is at `/etc/systemd/system/ollama.service.d/override.conf`), restart Ollama, and check the firewall (`sudo ufw status`; Docker's bridge must be allowed). |

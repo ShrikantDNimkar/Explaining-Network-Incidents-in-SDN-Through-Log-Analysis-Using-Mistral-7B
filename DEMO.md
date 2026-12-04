@@ -104,7 +104,7 @@ tail of the console output (the `[live LLM]` lines) for the projector.
 
 | Situation | Fix |
 |---|---|
-| `./group11`: Permission denied | `chmod +x group11` once, or `bash group11 demo` |
+| `./group11`: Permission denied | `chmod +x group11` once, or `bash group11 demo`; if it recurs after every pull, `git config core.fileMode false` in the clone |
 | Port 8000 busy | `./group11 demo --port 8001` (the launcher first stops its own leftover dashboard server on that port; for anything else: `pkill -f "console.py serve"`) |
 | Want a different scenario live | `./group11 demo congestion_r02 --speed 5` (any run under `project/runs/`) |
 | Want Mistral explanations live | Ollama running with the model pulled, then `./group11 demo --explain mistral`; on CPU each explanation takes minutes, so keep `--explain rules` (default) on stage |
