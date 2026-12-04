@@ -113,6 +113,14 @@ from: `run_experiment.py` captures the raw evidence per phase (REST
 snapshots, OVS dumps, Karaf log window, probes) and `preprocess_logs.py`
 distills it into `incident_record.json`, the record the LLM analyzes.
 
+Master-level extra to show if the professor asks for a deliverable: run
+`./group11 report` (host python3 only, testbed stays down). It writes
+`reports/index.html` plus one self-contained HTML report per run (verdict +
+severity, topology with the fault in red, verbatim log evidence, all LLM
+explanations with grounding scorecards, operator playbook; prints to PDF).
+While the dashboard server runs, the same pages are at
+`http://127.0.0.1:8000/reports/index.html`, linked in the dashboard header.
+
 ## Fallbacks
 
 | Situation | Fix |

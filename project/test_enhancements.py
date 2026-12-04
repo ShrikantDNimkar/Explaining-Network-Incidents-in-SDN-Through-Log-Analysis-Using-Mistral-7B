@@ -174,5 +174,30 @@ class TestSecurityAudit(unittest.TestCase):
         self.assertTrue(all(f["severity"] in ("HIGH", "MEDIUM", "OK", "SKIP") for f in findings))
 
 
+class TestReport(unittest.TestCase):
+    def test_report_builds_run_page_and_index(self):
+        import tempfile
+        import report
+        with tempfile.TemporaryDirectory() as td:
+            n, out = report.build_all(RUNS, Path(td), runs=[RUNS / "link_failure_r01"])
+            self.assertEqual(n, 1)
+            page = (Path(td) / "link_failure_r01.html").read_text(encoding="utf-8")
+            index = (Path(td) / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Incident report", page)
+            self.assertIn("link_failure_r01", page)
+            self.assertIn("link_failure", page)          # detector verdict
+            self.assertIn("Operator playbook", page)
+            self.assertIn("mistral_structured", page)    # explanation cards
+            self.assertIn("link_failure_r01.html", index)  # index links the run
+
+    def test_report_severity_ordering(self):
+        import report
+        self.assertEqual(report.severity("switch_failure")[0], "SEV1")
+        self.assertEqual(report.severity("link_failure")[0], "SEV2")
+        self.assertEqual(report.severity("congestion", {"loss_pct": 80})[0], "SEV2")
+        self.assertEqual(report.severity("congestion", {"loss_pct": 10})[0], "SEV3")
+        self.assertEqual(report.severity("none")[0], "none")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

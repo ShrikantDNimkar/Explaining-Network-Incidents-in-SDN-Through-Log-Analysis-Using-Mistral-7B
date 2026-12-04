@@ -681,6 +681,15 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url
                 q = parse_qs(urlparse(self.path).query)
                 payload = logs_payload(runs_dir, (q.get("run") or [""])[0])
                 self._send(json.dumps(payload).encode(), "application/json")
+            elif self.path.startswith("/reports/"):
+                rel = urlparse(self.path).path[len("/reports/"):]
+                base = (HERE.parent / "reports").resolve()
+                f = (base / rel).resolve() if re.fullmatch(r"[A-Za-z0-9_.-]+", rel) else None
+                if f is None or f.parent != base or not f.is_file():
+                    self.send_response(404)
+                    self.end_headers()
+                else:
+                    self._send(f.read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/state.json":
                 state = dict(base_state)
                 state["generated"] = time.strftime("%Y-%m-%dT%H:%M:%S")

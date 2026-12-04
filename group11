@@ -22,6 +22,13 @@
 #   ./group11 console CMD    live incident console on the recorded runs
 #                            (serve | replay RUN --speed 10 | render);
 #                            open http://127.0.0.1:8000 for the dashboard
+#   ./group11 report [RUN ...] [--out DIR]
+#                            auto-generated incident reports: one
+#                            self-contained HTML page per run (topology with
+#                            the fault highlighted, verbatim evidence, all LLM
+#                            explanations with grounding scorecards, operator
+#                            playbook) plus a campaign index; served by the
+#                            dashboard at /reports/index.html
 #   ./group11 sec-audit      security audit of this package + host
 #                            (exit 1 when a HIGH finding is present)
 #   ./group11 telemetry ARGS resource telemetry for Ollama calls
@@ -503,6 +510,11 @@ mode_up()    { need_project; docker_bin; host_datapath_check; dc up -d --build; 
 mode_down()  { docker_bin; dc down; ok "testbed stopped"; }
 mode_shell() { docker_bin; dc exec -u root sdn-lab bash || die "lab container not running (./group11 up)"; }
 mode_logs()  { docker_bin; dc logs -f --tail 50 "${1:-sdn-lab}"; }
+mode_report() {
+  need_project
+  command -v python3 >/dev/null 2>&1 || die "host python3 is required for report"
+  (cd "$PROJ" && python3 report.py "$@")
+}
 
 # Start from scratch: stop the dashboard server and the compose stack, then
 # remove every generated artifact (live replays, console logs, test output,
@@ -788,6 +800,7 @@ case "${1:-}" in
   reset)           mode_reset "$@" ;;
   shell)           mode_shell ;;
   logs)            shift; mode_logs "$@" ;;
+  report)          shift; mode_report "$@" ;;
   console)         mode_console "$@" ;;
   sec-audit)       mode_sec_audit "$@" ;;
   telemetry)       mode_telemetry "$@" ;;

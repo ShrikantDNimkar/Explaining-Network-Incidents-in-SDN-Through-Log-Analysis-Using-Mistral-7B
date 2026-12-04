@@ -157,6 +157,26 @@ but the detection and the Mistral 7B explanations still run live (Ollama on
 the Mac host, fast on Apple Metal). `--no-testbed` skips the controller
 entirely, which is also the fallback if Docker misbehaves on demo day.
 
+### Auto-generated incident reports (report)
+
+One command turns the campaign into a set of self-contained, evidence-cited
+HTML reports (no server needed, prints to PDF from the browser):
+
+    ./group11 report                      # all 30 runs -> reports/
+    ./group11 report link_failure_r01     # just one run
+
+Each run page has: the evidence-only detector verdict with a severity badge
+(SEV1 switch failure, SEV2 link failure / heavy congestion, SEV3 minor), the
+ring topology with the fault highlighted in red, the phase timeline and probe
+chart, the verbatim Karaf log evidence, every recorded explanation (baseline,
+mistral_raw, mistral_structured) with runtime, token count and its grounding
+scorecard (schema, verbatim quotes, contradicted claims, wiring catches), and
+an operator playbook. `reports/index.html` compares the three methods over
+the whole campaign (accuracy, runtime, verbatim-quote totals) and links every
+run. While the dashboard server runs, the reports are also served at
+`/reports/index.html` (linked in the dashboard header). Ground truth is shown
+only in a clearly labelled metadata line; detection never reads it.
+
 ## What each mode does
 
 | Mode | Steps |
