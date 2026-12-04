@@ -22,6 +22,16 @@
 #   ./group11 telemetry ARGS resource telemetry for Ollama calls
 #                            (call --prompt-file X --condition mistral_raw |
 #                             summarize --runs project/runs)
+#   ./group11 demo [RUN] [--speed N] [--port P] [--explain rules|mistral|none]
+#                            one-command live demo for the presentation:
+#                            self-tests, security gate, grounding report, then
+#                            the dashboard on http://127.0.0.1:P with a live
+#                            detector replay of RUN streamed into it
+#                            (defaults: link_failure_r01, speed 10, port 8000,
+#                            explain rules). See DEMO.md for the runbook.
+#
+# If ./group11 reports "Permission denied" (zip downloads and API pushes drop
+# the executable bit): run  chmod +x group11  once, or use  bash group11 ...
 #
 # Modes are resumable: families/calls already completed are skipped, so an
 # interrupted run continues where it stopped when you re-run the command.
@@ -45,7 +55,7 @@ NEED_SUDO=0
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 ok()  { printf '\033[1;32m OK: %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31mFATAL: %s\033[0m\n' "$*" >&2; exit 1; }
-usage() { grep '^#' "$0" | sed 's/^# \{0,1\}//' | sed -n '2,40p'; exit 1; }
+usage() { grep '^#' "$0" | sed 's/^# \{0,1\}//' | sed -n '2,60p'; exit 1; }
 
 docker_bin() {   # prefer docker group, fall back to sudo
   if docker info >/dev/null 2>&1; then NEED_SUDO=0
@@ -447,6 +457,49 @@ mode_telemetry() {
   (cd "$PROJ" && python3 telemetry.py "$@")   # default --runs resolves to project/runs
 }
 
+# ------------------------------------------------------------- live demo ----
+# One command for the presentation: prove the components on the recorded
+# campaign, then stream a live incident replay into the dashboard. Everything
+# reads the recorded evidence; the testbed stays down. Ctrl+C stops the server.
+mode_demo() {
+  need_project
+  command -v python3 >/dev/null 2>&1 || die "host python3 is required for the demo"
+  shift
+  local run="link_failure_r01" speed=10 port=8000 explain="rules" a
+  while [ $# -gt 0 ]; do
+    a="$1"; shift
+    case "$a" in
+      --speed)     speed="$1"; shift ;;
+      --speed=*)   speed="${a#--speed=}" ;;
+      --port)      port="$1"; shift ;;
+      --port=*)    port="${a#--port=}" ;;
+      --explain)   explain="$1"; shift ;;
+      --explain=*) explain="${a#--explain=}" ;;
+      *)           run="$a" ;;
+    esac
+  done
+  [ -d "$PROJ/runs/$run" ] || die "run '$run' not found under project/runs"
+  cd "$PROJ"
+  say "demo step 1/4: self-tests against the recorded 30-run campaign"
+  python3 test_enhancements.py 2>&1 | tail -4
+  say "demo step 2/4: security audit gate (exits 1 while HIGH findings are present, fixes printed)"
+  python3 security_audit.py --pkg-root "$PKG" --no-host \
+    || echo "   (gate exit 1 = HIGH findings present; the recommendations above are the hardening profile)"
+  say "demo step 3/4: verify every recorded answer against the raw evidence"
+  python3 grounding_check.py --runs runs 2>&1 | tail -6
+  say "demo step 4/4: dashboard on http://127.0.0.1:$port + live replay of $run (${speed}x, --explain $explain)"
+  rm -f "runs/$run/live_events.ndjson"
+  python3 console.py serve --runs runs --port "$port" --live "runs/$run/live_events.ndjson" &
+  local server_pid=$!
+  trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+  sleep 2
+  curl -sS -m 5 "http://127.0.0.1:$port/state.json" >/dev/null 2>&1 \
+    || die "dashboard did not come up on port $port; try: ./group11 demo $run --port 8001"
+  python3 console.py replay "runs/$run" --speed "$speed" --explain "$explain"
+  ok "dashboard is live at http://127.0.0.1:$port - open it in a browser now (Ctrl+C stops the server)"
+  wait "$server_pid"
+}
+
 case "${1:-}" in
   experiment)      mode_experiment ;;
   analysis)        mode_analysis ;;
@@ -459,5 +512,6 @@ case "${1:-}" in
   console)         mode_console "$@" ;;
   sec-audit)       mode_sec_audit "$@" ;;
   telemetry)       mode_telemetry "$@" ;;
+  demo)            mode_demo "$@" ;;
   *)               usage ;;
 esac

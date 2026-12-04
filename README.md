@@ -79,6 +79,20 @@ Analysis and operations add-ons (host python3 only, testbed can stay down):
         security audit of this package and the host; exits 1 on HIGH findings
         (usable as a pre-demo gate)
 
+## Live demo (for the presentation)
+
+One command runs the whole tangible demo on the recorded campaign: self-tests,
+security gate, grounding report, then the dashboard on
+http://127.0.0.1:8000 with a live detector replay streamed into it:
+
+    ./group11 demo
+    ./group11 demo switch_failure_r02 --speed 5 --port 8000   # options
+
+See `DEMO.md` for the full runbook: what to click in the browser, suggested
+script lines, timings and fallbacks. If `./group11` reports
+"Permission denied" (zip downloads drop the executable bit), run
+`chmod +x group11` once or use `bash group11 demo`.
+
 ## What each mode does
 
 | Mode | Steps |
@@ -112,6 +126,7 @@ Reference results from the project report:
 
 ```
 README.md            this file
+DEMO.md              live-demo runbook for the presentation (./group11 demo)
 Dockerfile           lab image: ubuntu:20.04, Mininet 2.3.0, OVS, docker CLI, iperf, sshd:2222
 entrypoint.sh        lab container entrypoint (module load, OVS start, sshd)
 docker-compose.yml   ONOS (10.0.0.10) + privileged sdn-lab (10.0.0.20) on sdn-net
@@ -123,6 +138,7 @@ project/             project scripts, recorded 30-run evidence and results
 
 | Symptom | Fix |
 |---|---|
+| `./group11`: Permission denied | the executable bit was dropped (zip download or API push); run `chmod +x group11` once, or invoke with `bash group11 ...`. |
 | `host kernel has no Open vSwitch datapath` | `sudo apt-get install -y linux-modules-extra-$(uname -r) openvswitch-switch` and re-run. |
 | Port 8181 or 2222 already in use | edit the `ports:` lines in `docker-compose.yml`. |
 | `Ollama is installed but still unreachable` | ensure `OLLAMA_HOST=0.0.0.0` (systemd override is at `/etc/systemd/system/ollama.service.d/override.conf`), restart Ollama, and check the firewall (`sudo ufw status`; Docker's bridge must be allowed). |
