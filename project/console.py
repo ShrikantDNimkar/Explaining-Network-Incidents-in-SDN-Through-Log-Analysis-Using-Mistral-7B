@@ -293,6 +293,9 @@ def campaign_state(runs_dir, live_file=None):
 def serve(runs_dir, port, live_file):
     runs_dir = Path(runs_dir)
     page = (HERE / "dashboard.html").read_text(encoding="utf-8")
+    # Build the campaign state once at startup; per-request we only refresh
+    # the timestamp and the live replay events (cheap file read).
+    base_state = campaign_state(runs_dir)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -309,8 +312,14 @@ def serve(runs_dir, port, live_file):
             if self.path in ("/", "/dashboard.html"):
                 self._send(page.encode(), "text/html; charset=utf-8")
             elif self.path == "/state.json":
-                self._send(json.dumps(campaign_state(runs_dir, live_file)).encode(),
-                           "application/json")
+                state = dict(base_state)
+                state["generated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                if live_file and Path(live_file).exists():
+                    state["live"] = [json.loads(l) for l in
+                                     Path(live_file).read_text().splitlines() if l.strip()]
+                else:
+                    state.pop("live", None)
+                self._send(json.dumps(state).encode(), "application/json")
             else:
                 self.send_response(404)
                 self.end_headers()

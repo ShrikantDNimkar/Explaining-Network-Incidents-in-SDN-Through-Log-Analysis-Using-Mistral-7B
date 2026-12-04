@@ -492,8 +492,17 @@ mode_demo() {
   python3 console.py serve --runs runs --port "$port" --live "runs/$run/live_events.ndjson" &
   local server_pid=$!
   trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-  sleep 2
-  curl -sS -m 5 "http://127.0.0.1:$port/state.json" >/dev/null 2>&1 \
+  # --noproxy '*': a proxy env var (common on university Macs) must not
+  # reroute the localhost health check through the proxy. Retry for up to
+  # ~20 s so a slow first start (image build, cold python) cannot fail the demo.
+  local up=""
+  for _ in 1 2 3 4 5 6 7 8; do
+    if curl -sS -m 5 --noproxy '*' "http://127.0.0.1:$port/state.json" >/dev/null 2>&1; then
+      up=1; break
+    fi
+    sleep 2
+  done
+  [ -n "$up" ] \
     || die "dashboard did not come up on port $port; try: ./group11 demo $run --port 8001"
   python3 console.py replay "runs/$run" --speed "$speed" --explain "$explain"
   ok "dashboard is live at http://127.0.0.1:$port - open it in a browser now (Ctrl+C stops the server)"
