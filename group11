@@ -681,7 +681,7 @@ Linux: ./group11 setup-ollama. Use --explain rules to skip the LLM."
     kill $old_pids 2>/dev/null || true
     sleep 1
   fi
-  python3 console.py serve --runs runs --port "$port" --live "$live_file" --log "$console_log" --autotest quick &
+  python3 console.py serve --runs runs --port "$port" --live "$live_file" --log "$console_log" --autotest quick --ollama "$ollama_url" &
   DEMO_SERVER_PID=$!
   trap demo_stop_server EXIT
   trap 'demo_stop_server; exit 130' INT

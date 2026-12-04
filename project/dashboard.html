@@ -78,6 +78,8 @@
         border-radius:8px;padding:8px 10px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:6px 0}
   details{margin:6px 0}
   summary{font:12px "Source Code Pro",monospace;cursor:pointer;color:var(--accent)}
+  #userlogs{width:100%;min-height:120px;background:var(--surface);border:1px solid var(--hair);
+        border-radius:8px;padding:8px 10px;font:11.5px "Source Code Pro",monospace;color:var(--text);resize:vertical}
   svg text{font-family:"Source Code Pro",monospace}
   .legend{font:11px "Source Code Pro",monospace;color:var(--muted);margin-top:6px}
   footer{color:var(--muted);font:11px "Source Code Pro",monospace;padding:12px 28px;border-top:1px solid var(--hair)}
@@ -114,6 +116,20 @@
     </div>
     <div id="testsummary" class="mono" style="font-size:12px;margin-top:6px;color:var(--muted)"></div>
     <div id="testlog" class="mono"></div>
+  </div>
+  <div class="card" id="usercard">
+    <h2>Analyze your own logs</h2>
+    <div class="legend">Paste raw controller (Karaf/ONOS) log lines, ping output, or a full incident_record.json. The evidence-only detector runs on the paste, optionally with a live Mistral 7B explanation. Samples below are real excerpts from the recorded campaign.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center">
+      <button class="tbtn ghost" data-sample="link">Sample: link down (s2-eth3)</button>
+      <button class="tbtn ghost" data-sample="switch">Sample: switch s2 disconnected</button>
+      <button class="tbtn ghost" data-sample="cong">Sample: congestion (40% loss)</button>
+      <button class="tbtn ghost" id="btn-clear">Clear</button>
+      <select id="userexplain" style="width:auto"><option value="rules">explain: rules</option><option value="mistral">explain: mistral (live LLM)</option></select>
+      <button id="btn-analyze" class="tbtn">Analyze</button>
+    </div>
+    <textarea id="userlogs" class="mono" spellcheck="false" placeholder="paste logs here, or pick a sample above..."></textarea>
+    <div id="userresults"></div>
   </div>
   <div class="grid">
     <div>
@@ -474,6 +490,60 @@
     }
     el.innerHTML = h;
   }
+  var SAMPLES = {
+    link: '00:20:48.409 INFO [OFChannelHandler] Received port status message from 00:00:00:00:00:00:00:02/3: OFPortStatusVer13(xid=0, reason=MODIFY, desc=OFPortDescVer13(portNo=3, hwAddr=86:a1:ca:30:1a:5f, name=s2-eth3, config=[PORT_DOWN], state=[LINK_DOWN], curr=[PF_10GB_FD, PF_COPPER], advertised=[], supported=[], peer=[], currSpeed=10000000, maxSpeed=0))\n' +
+          '00:20:48.409 INFO [OFChannelHandler] Received port status message from 00:00:00:00:00:00:00:01/2: OFPortStatusVer13(xid=0, reason=MODIFY, desc=OFPortDescVer13(portNo=2, hwAddr=ce:7c:16:69:83:e6, name=s1-eth2, config=[PORT_DOWN], state=[LINK_DOWN], curr=[PF_10GB_FD, PF_COPPER], advertised=[], supported=[], peer=[], currSpeed=10000000, maxSpeed=0))\n' +
+          '00:20:48.412 INFO [DeviceManager] Device of:0000000000000002 port 3 status changed (enabled=false)\n' +
+          '00:20:48.426 INFO [TopologyManager] Topology DefaultTopology{time=3935884353493, creationTime=1794788448423, computeCost=337208, clusters=1, devices=4, links=6} changed',
+    switch: '00:29:01.103 INFO [OFChannelHandler] Switch disconnected callback for sw:NiciraSwitchHandshaker{session=10.0.0.20:45724, dpid=00:00:00:00:00:00:00:02}. Cleaning up ...\n' +
+            '00:29:01.107 INFO [DeviceManager] Device of:0000000000000002 disconnected from this node: 10.0.0.10',
+    cong: '--- 10.1.0.4 ping statistics ---\n5 packets transmitted, 3 received, 40% packet loss, time 806ms\nrtt min/avg/max/mdev = 200.177/202.748/206.778/2.885 ms, pipe 2'
+  };
+  function explHtml(ex){
+    if(!ex) return '';
+    if(ex.error) return '<div class="row"><span class="lbl">LLM error:</span> '+esc(ex.error)+'</div>';
+    var p = null;
+    if(ex.raw){ try{ p = JSON.parse(ex.raw); }catch(_){ p = null; } }
+    var h = '';
+    if(p){
+      if(p.incident_category) h += kv('category (Mistral 7B)', p.incident_category);
+      var imp = p.network_impact;
+      if(imp && typeof imp==='object'){
+        var parts = [];
+        if(imp.devices_affected) parts.push('devices: '+imp.devices_affected.join(', '));
+        if(imp.link_down) parts.push('link down: '+imp.link_down.join(', '));
+        if(imp.host_ips_affected) parts.push('hosts: '+imp.host_ips_affected.join(', '));
+        if(parts.length) h += kv('network impact', parts.join(' · '));
+      } else if(imp){ h += kv('network impact', imp); }
+      if(p.likely_cause) h += kv('likely cause', p.likely_cause);
+      if(p.operator_checks && p.operator_checks.length)
+        h += '<div class="row"><span class="lbl">operator checks:</span></div><ul>'+p.operator_checks.map(function(c){return '<li>'+esc(c)+'</li>';}).join('')+'</ul>';
+      if(ex.llm_s!=null) h += kv('answered live in', ex.llm_s+'s'+(ex.eval_count?', '+ex.eval_count+' tokens':''));
+    } else {
+      h += kv('category', ex.category) + kv('network impact', ex.network_impact) + kv('likely cause', ex.likely_cause);
+      if(ex.operator_checks && ex.operator_checks.length)
+        h += '<div class="row"><span class="lbl">operator checks:</span></div><ul>'+ex.operator_checks.map(function(c){return '<li>'+esc(c)+'</li>';}).join('')+'</ul>';
+    }
+    return h;
+  }
+  function renderUserAnalyses(s){
+    var box = document.getElementById('userresults');
+    var list = (s && s.user_analyses) || [];
+    box.innerHTML = list.slice(-5).reverse().map(function(a){
+      var c = a.changes || {};
+      var det = (c.absent_links && c.absent_links.length ? 'absent links '+c.absent_links.join(', ')+' ' : '') +
+                (c.unavailable_devices && c.unavailable_devices.length ? 'devices down '+c.unavailable_devices.join(', ')+' ' : '') +
+                (c.loss_pct!=null ? 'loss '+c.loss_pct+'% rtt '+c.avg_rtt_ms+'ms' : (a.category==='none' ? 'no topology/probe change' : ''));
+      var none = a.category==='none';
+      return '<div class="alarm-card" style="'+(none?'border-color:var(--hair);background:var(--surface)':'')+'">'+
+        '<h3 style="'+(none?'color:var(--accent)':'')+'">'+(none?'NO INCIDENT DETECTED':'ALARM: '+esc(a.category))+' · pasted logs @ '+esc(a.ts)+'</h3>'+
+        '<div class="row"><span class="lbl">detected:</span> '+esc(det)+'</div>'+
+        '<details><summary>'+(a.events||[]).length+' parsed log line(s)</summary><pre class="logpre">'+esc((a.events||[]).join('\n'))+'</pre></details>'+
+        '<div class="row"><span class="lbl">explanation ['+esc((a.explain||{}).source||'?')+']:</span></div>'+explHtml(a.explain)+
+        (a.explain_llm ? '<div class="row"><span class="lbl">live LLM explanation [mistral]:</span></div>'+explHtml(a.explain_llm) : '')+
+        '</div>';
+    }).join('');
+  }
   function loadLogs(runId){
     if(!runId) return;
     fetch('/api/logs?run='+encodeURIComponent(runId))
@@ -490,8 +560,24 @@
   document.getElementById('btn-livelogs').onclick = function(){
     if(state && state.live_run) loadLogs(state.live_run);
   };
+  Array.prototype.forEach.call(document.querySelectorAll('button[data-sample]'), function(b){
+    b.onclick = function(){ document.getElementById('userlogs').value = SAMPLES[b.getAttribute('data-sample')]; };
+  });
+  document.getElementById('btn-clear').onclick = function(){ document.getElementById('userlogs').value = ''; };
+  document.getElementById('btn-analyze').onclick = function(){
+    var text = document.getElementById('userlogs').value;
+    var explain = document.getElementById('userexplain').value;
+    var box = document.getElementById('userresults');
+    if(!text.trim()){ box.innerHTML = '<div class="mono" style="color:var(--bad)">paste some logs or pick a sample first</div>'; return; }
+    box.innerHTML = '<div class="mono" style="color:var(--muted)">analyzing'+(explain==='mistral'?' with Mistral 7B live (about 10-30s on Apple Metal)...':'...')+'</div>' + box.innerHTML;
+    fetch('/api/analyze', {method:'POST', headers:{'Content-Type':'application/json'},
+                           body: JSON.stringify({text: text, explain: explain})})
+      .then(function(r){ return r.json(); })
+      .then(function(a){ if(a.error){ box.innerHTML = '<div class="mono" style="color:var(--bad)">'+esc(a.error)+'</div>' + box.innerHTML; } })
+      .catch(function(){ box.innerHTML = '<div class="mono" style="color:var(--bad)">analyze API unavailable (open the served dashboard, not a baked file)</div>'; });
+  };
   function fill(s){
-    kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s); testPanel(s);
+    kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s); testPanel(s); renderUserAnalyses(s);
     var sel = document.getElementById('runsel');
     sel.innerHTML = s.runs.map(function(r,i){return '<option value="'+i+'">'+r.run_id+'</option>';}).join('');
     sel.value = current;

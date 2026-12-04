@@ -105,7 +105,13 @@ scenario category, starts automatically; the full test button replays all
 30 runs and re-verifies every LLM answer) and, per run, **View incident logs
 analyzed by the LLM**, which shows the exact `incident_record.json` sent to
 Mistral 7B, the raw controller/OVS log excerpts, the recorded LLM answers
-with latency, and the grounding verdicts.
+with latency, and the grounding verdicts. There is also an **Analyze your
+own logs** panel: paste any controller log lines or ping output (three real
+sample excerpts are one click away) and the detector classifies it live,
+optionally with a Mistral 7B explanation. To show where incident logs come
+from: `run_experiment.py` captures the raw evidence per phase (REST
+snapshots, OVS dumps, Karaf log window, probes) and `preprocess_logs.py`
+distills it into `incident_record.json`, the record the LLM analyzes.
 
 ## Fallbacks
 

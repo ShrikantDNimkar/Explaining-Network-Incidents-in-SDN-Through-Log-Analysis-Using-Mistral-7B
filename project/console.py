@@ -19,7 +19,10 @@ New component (Group 11 enhancement). Three subcommands, standard library only:
       analyzed (incident_record.json input, raw log excerpts, recorded LLM
       answers, grounding verdicts); POST /api/test {"mode": "quick"|"full"}
       runs the self-tests in the background (quick = unit tests + one run per
-      scenario category, full = all 30 runs + grounding re-verification).
+      scenario category, full = all 30 runs + grounding re-verification);
+      POST /api/analyze {"text": ..., "explain": "rules"|"mistral"} runs the
+      detector (and optionally the live LLM) on user-pasted logs and appends
+      the result to runs/user_analyses.ndjson, shown in the dashboard.
       --autotest (default quick) starts the quick test when the server starts.
 
   render [--runs runs] [--out dashboard.html]
@@ -174,9 +177,8 @@ def rules_explain(changes):
             "operator_checks": checks}
 
 
-def mistral_explain(run_dir, ollama_url, timeout_s=600):
-    """Ask a local Ollama model for an explanation of the structured record."""
-    record = load_json(Path(run_dir) / "incident_record.json")
+def mistral_explain_record(record, ollama_url, timeout_s=600):
+    """Ask a local Ollama model to explain one incident record (dict)."""
     prompt = ("You are an SDN incident analyst. Explain this incident record as JSON with keys "
               "incident_category, network_impact, likely_cause, operator_checks.\n"
               "Record:\n" + json.dumps(record)[:6000])
@@ -192,6 +194,12 @@ def mistral_explain(run_dir, ollama_url, timeout_s=600):
                 "eval_count": None, "total_s": None}
     return {"raw": out.get("response", "")[:4000], "eval_count": out.get("eval_count"),
             "total_s": round(out.get("total_duration", 0) / 1e9, 1)}
+
+
+def mistral_explain(run_dir, ollama_url, timeout_s=600):
+    """Ask a local Ollama model for an explanation of the structured record."""
+    record = load_json(Path(run_dir) / "incident_record.json")
+    return mistral_explain_record(record, ollama_url, timeout_s)
 
 
 # ---------------------------------------------------------------- replay
@@ -460,9 +468,144 @@ def logs_payload(runs_dir, run_id):
     return out
 
 
+# ---------------------------------------------------------------- user logs
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _facts_for(runs_dir):
+    """Topology facts of the recorded ring, used to resolve pasted log lines."""
+    ref = Path(runs_dir) / "link_failure_r01"
+    if (ref / "raw" / "rest_baseline.json").exists():
+        try:
+            return Facts(ref)
+        except Exception:
+            return None
+    return None
+
+
+def parse_user_logs(text, facts=None):
+    """Parse pasted raw logs (Karaf/ONOS lines, ping output) or a JSON record.
+
+    Returns the verbatim signal lines plus the detector changes they imply.
+    """
+    text = text or ""
+    out = {"events": [], "absent_links": [], "unavailable_devices": [],
+           "loss_pct": None, "avg_rtt_ms": None, "json_record": False}
+    stripped = text.strip()
+    if stripped.startswith("{"):
+        try:
+            rec = json.loads(stripped)
+            if isinstance(rec, dict) and "karaf_events" in rec:
+                out["json_record"] = True
+                out["record"] = rec
+                out["events"] = [e.get("message", str(e))
+                                 for e in rec.get("karaf_events", [])]
+                return out
+        except Exception:
+            pass
+    absent, unavail = set(), set()
+    loss = rtt = None
+    for raw_line in text.splitlines():
+        line = ANSI_RE.sub("", raw_line).strip()
+        if not line:
+            continue
+        is_signal = False
+        m = re.search(r"port status message from ([0-9a-fA-F:]+)/(\d+).*?name=([A-Za-z0-9_-]+)", line)
+        if m and ("LINK_DOWN" in line or "PORT_DOWN" in line):
+            dev = "of:" + m.group(1).lower()
+            port, pname = int(m.group(2)), m.group(3)
+            sw = facts.devices.get(dev, {}).get("name") if facts else None
+            if not sw:
+                pm = re.match(r"(s\d+)-eth(\d+)$", pname)
+                if pm:
+                    sw, port = pm.group(1), int(pm.group(2))
+            resolved = False
+            if facts and sw:
+                nb = facts.wiring.get((sw, port))
+                if nb:
+                    absent.add(tuple(sorted((sw, nb))))
+                    resolved = True
+            if not resolved:
+                absent.add((pname,))
+            is_signal = True
+        dev = None
+        m = re.search(r"Device (of:[0-9a-fA-F]+) disconnected", line)
+        if m:
+            dev = m.group(1).lower()
+        else:
+            m = re.search(r"dpid=([0-9a-fA-F:]+)\}", line)
+            if m and "disconnected" in line.lower():
+                dev = "of:" + m.group(1).lower()
+        if dev:
+            name = facts.devices.get(dev, {}).get("name") if facts else None
+            unavail.add(name or dev)
+            is_signal = True
+        m = re.search(r"([\d.]+)% packet loss", line)
+        if m:
+            loss = max(loss or 0.0, float(m.group(1)))
+            is_signal = True
+        m = re.search(r"rtt min/avg/max/mdev = [\d.]+/([\d.]+)/", line)
+        if m:
+            rtt = max(rtt or 0.0, float(m.group(1)))
+            is_signal = True
+        if re.search(r"(?i)port status|disconnected|topology.*changed|packet loss|rtt min", line):
+            is_signal = True
+        if is_signal and line not in out["events"]:
+            out["events"].append(line)
+    out["absent_links"] = sorted("-".join(l) for l in absent)
+    out["unavailable_devices"] = sorted(unavail)
+    out["loss_pct"] = loss
+    out["avg_rtt_ms"] = rtt
+    return out
+
+
+def analyze_user_logs(text, runs_dir, ollama_url=None, explain="rules"):
+    """Run the evidence-only detector (and optionally the LLM) on pasted logs."""
+    facts = _facts_for(runs_dir)
+    parsed = parse_user_logs(text, facts)
+    changes = {"absent_links": parsed["absent_links"],
+               "unavailable_devices": parsed["unavailable_devices"],
+               "missing_hosts": 0}
+    if changes["unavailable_devices"]:
+        cat = "switch_failure"
+    elif changes["absent_links"]:
+        cat = "link_failure"
+    elif parsed["loss_pct"] is not None and (parsed["loss_pct"] >= 5.0 or (parsed["avg_rtt_ms"] or 0.0) >= 50.0):
+        cat = "congestion"
+        changes["loss_pct"] = parsed["loss_pct"]
+        changes["avg_rtt_ms"] = parsed["avg_rtt_ms"]
+    else:
+        cat = "none"
+    changes["category"] = cat
+    result = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "source": "user_paste",
+              "category": cat, "changes": changes,
+              "events": parsed["events"][:50],
+              "explain": rules_explain(changes)}
+    result["explain"]["source"] = "rules"
+    if explain == "mistral" and ollama_url:
+        record = parsed.get("record") or {
+            "run_id": "user_paste",
+            "karaf_events": [{"timestamp": "", "message": e} for e in parsed["events"]],
+            "controller_state_by_phase": {},
+            "ovs_flow_summary": {},
+            "connectivity": {"loss_pct": parsed["loss_pct"], "avg_rtt_ms": parsed["avg_rtt_ms"]},
+            "raw_log_excerpt": text[:2000],
+        }
+        t0 = time.monotonic()
+        llm = mistral_explain_record(record, ollama_url)
+        llm["llm_s"] = round(time.monotonic() - t0, 1)
+        llm["source"] = "mistral"
+        result["explain_llm"] = llm
+    store = Path(runs_dir) / "user_analyses.ndjson"
+    with open(store, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(result) + "\n")
+    return result
+
+
 # ---------------------------------------------------------------- serve
 
-def serve(runs_dir, port, live_file, log_file=None, autotest="quick"):
+def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url=None):
     runs_dir = Path(runs_dir)
     page = (HERE / "dashboard.html").read_text(encoding="utf-8")
     # Build the campaign state once at startup; per-request we only refresh
@@ -470,6 +613,7 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick"):
     # (cheap file reads).
     base_state = campaign_state(runs_dir)
     test_log, test_status = _test_paths(runs_dir)
+    ollama_url = ollama_url or os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
     if live_file:
         base_state["live_run"] = Path(live_file).resolve().parent.name
 
@@ -510,6 +654,22 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick"):
                 started = start_test(mode)
                 self._send(json.dumps({"started": started, "mode": mode}).encode(),
                            "application/json")
+            elif self.path == "/api/analyze":
+                n = min(int(self.headers.get("Content-Length") or 0), 300000)
+                try:
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except Exception:
+                    body = {}
+                text = body.get("text") or ""
+                if not isinstance(text, str) or not text.strip():
+                    self._send(json.dumps({"error": "empty logs"}).encode(),
+                               "application/json")
+                    return
+                explain = body.get("explain", "rules")
+                if explain not in ("rules", "mistral"):
+                    explain = "rules"
+                result = analyze_user_logs(text[:200000], runs_dir, ollama_url, explain)
+                self._send(json.dumps(result).encode(), "application/json")
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -544,6 +704,17 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick"):
                         state.pop("test", None)
                 else:
                     state.pop("test", None)
+                ua = Path(runs_dir) / "user_analyses.ndjson"
+                if ua.exists():
+                    entries = []
+                    for l in ua.read_text(errors="replace").splitlines()[-10:]:
+                        try:
+                            entries.append(json.loads(l))
+                        except Exception:
+                            pass
+                    state["user_analyses"] = entries
+                else:
+                    state.pop("user_analyses", None)
                 self._send(json.dumps(state).encode(), "application/json")
             else:
                 self.send_response(404)
@@ -585,6 +756,8 @@ def main():
     ps.add_argument("--log", default=None, help="console log file tailed into the dashboard")
     ps.add_argument("--autotest", choices=["quick", "full", "none"], default="quick",
                     help="test mode started automatically when the server starts")
+    ps.add_argument("--ollama", default=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"),
+                    help="Ollama base URL used by POST /api/analyze with explain=mistral")
     pe = sub.add_parser("render", help="bake a self-contained dashboard.html")
     pe.add_argument("--runs", default="runs")
     pe.add_argument("--out", default="dashboard.html")
@@ -597,7 +770,7 @@ def main():
                ", ".join("%s@%s" % (e["category"], e["phase"]) for e in alarms) or "none"))
         print("Events written to %s" % (args.out or (Path(args.run_dir) / "live_events.ndjson")))
     elif args.cmd == "serve":
-        serve(args.runs, args.port, args.live, args.log, args.autotest)
+        serve(args.runs, args.port, args.live, args.log, args.autotest, args.ollama)
     elif args.cmd == "render":
         render(args.runs, args.out)
 
