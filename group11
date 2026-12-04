@@ -12,6 +12,11 @@
 #                            analysis pipeline (no testbed campaigns needed)
 #   ./group11 setup-ollama   install + configure Ollama and pull mistral
 #   ./group11 up | down      start/stop the testbed
+#   ./group11 reset [--purge-runs]
+#                            start from scratch: stop the dashboard server and
+#                            the compose stack, delete all generated artifacts
+#                            (live replays, console logs, test output, caches);
+#                            --purge-runs also deletes the recorded campaign runs
 #   ./group11 shell          shell inside the lab container
 #   ./group11 logs [svc]     follow container logs
 #   ./group11 console CMD    live incident console on the recorded runs
@@ -499,6 +504,55 @@ mode_down()  { docker_bin; dc down; ok "testbed stopped"; }
 mode_shell() { docker_bin; dc exec -u root sdn-lab bash || die "lab container not running (./group11 up)"; }
 mode_logs()  { docker_bin; dc logs -f --tail 50 "${1:-sdn-lab}"; }
 
+# Start from scratch: stop the dashboard server and the compose stack, then
+# remove every generated artifact (live replays, console logs, test output,
+# paste-analyses, caches, runs_live). The recorded campaign evidence under
+# project/runs/<scenario>_rNN/ is kept, because re-capturing it needs a Linux
+# host with OVS; pass --purge-runs to delete it too and re-run the whole
+# campaign with ./group11 experiment.
+mode_reset() {
+  shift
+  local purge=0 a
+  for a in "$@"; do
+    case "$a" in
+      --purge-runs) purge=1 ;;
+      *) die "unknown reset option '$a' (only --purge-runs)" ;;
+    esac
+  done
+  need_project
+  if command -v pgrep >/dev/null 2>&1; then
+    local pids=""
+    pids="$(pgrep -f "console.py serve" 2>/dev/null || true)"
+    if [ -n "$pids" ]; then
+      say "stopping dashboard server(s): $pids"
+      kill $pids 2>/dev/null || true
+      sleep 1
+    fi
+  fi
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    say "docker compose down (containers removed, images kept)"
+    dc down || true
+  else
+    echo "   NOTE: docker not usable on this host, skipping compose down"
+  fi
+  cd "$PROJ"
+  say "removing generated artifacts (recorded runs are kept)"
+  rm -rf __pycache__
+  rm -rf runs_live
+  rm -f runs/_test_output.log runs/_test_status.json runs/_api_test_events.ndjson runs/user_analyses.ndjson
+  rm -f runs/*/live_events.ndjson runs/*/demo_console.log runs/*/livedemo_console.log
+  if [ "$purge" -eq 1 ]; then
+    say "--purge-runs: removing the recorded campaign and generated reports"
+    find runs -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+    rm -f runs/evaluation_comparison.csv runs/evaluation_summary.csv \
+          runs/experiment_matrix.json runs/grounding_report.csv runs/grounding_report.json
+  fi
+  ok "clean slate"
+  echo "   Mac, testbed-free flow:   ./group11 check && ./group11 demo"
+  echo "   Mac, live LLM demo:       ./group11 livedemo --no-testbed --explain mistral"
+  echo "   Linux host with OVS:      ./group11 experiment   (re-captures the full 30-run campaign)"
+}
+
 # ------------------------------------------------- enhancement components ---
 # These run on the host with host python3 (standard library only); they only
 # read the recorded evidence under project/runs, so the testbed stays down.
@@ -731,6 +785,7 @@ case "${1:-}" in
   setup-ollama)    setup-ollama ;;
   up)              mode_up ;;
   down)            mode_down ;;
+  reset)           mode_reset "$@" ;;
   shell)           mode_shell ;;
   logs)            shift; mode_logs "$@" ;;
   console)         mode_console "$@" ;;

@@ -94,7 +94,7 @@
 <main>
   <div class="kpis" id="kpis"></div>
   <div class="card" id="liveops">
-    <h2>Live operations <span class="live-badge">LIVE</span></h2>
+    <h2>Live operations <span class="live-badge">LIVE</span> <span class="legend" style="margin-left:8px">auto-refresh 1 s · updated <span id="liveclock" class="mono"></span></span></h2>
     <div class="lkpis" id="lkpis"></div>
     <div class="phasebar" id="phasebar"></div>
     <div class="livegrid">
@@ -593,6 +593,8 @@
       });
   };
   function fill(s){
+    var ck = document.getElementById('liveclock');
+    if(ck) ck.textContent = new Date().toLocaleTimeString();
     kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s); testPanel(s); renderUserAnalyses(s);
     var sel = document.getElementById('runsel');
     sel.innerHTML = s.runs.map(function(r,i){return '<option value="'+i+'">'+r.run_id+'</option>';}).join('');

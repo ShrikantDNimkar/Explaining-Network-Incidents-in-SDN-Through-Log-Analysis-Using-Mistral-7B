@@ -48,9 +48,18 @@ Mistral calls on a 4-core laptop CPU; the rest is minutes):
 Both modes are resumable: if interrupted, re-run the same command and it
 continues where it stopped.
 
+Starting from scratch: `./group11 reset` stops the dashboard server and the
+compose stack and deletes every generated artifact (live replays, console
+logs, test output, pasted-log analyses, caches, `runs_live/`), keeping the
+recorded campaign evidence. `./group11 reset --purge-runs` also deletes the
+recorded runs and generated reports, so the whole project can be rebuilt from
+the beginning with `./group11 experiment` on a Linux host with OVS (the
+`rubric_human_template.csv` input is always kept).
+
 Convenience commands:
 
     ./group11 up | down          start/stop the testbed
+    ./group11 reset [--purge-runs]  clean slate (see above)
     ./group11 shell              root shell inside the lab container
     ./group11 logs [onos|sdn-lab]  follow container logs
     ssh -p 2222 mininet@localhost  interactive lab access (mininet/mininet)
