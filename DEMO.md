@@ -100,6 +100,13 @@ lighting up, the ring topology with the failed link in red, one card per
 alarm with the Mistral 7B explanation and its latency, live KPIs, and a
 tail of the console output (the `[live LLM]` lines) for the projector.
 
+Two more panels for Q&A: the **Tests** panel (the quick test, one run per
+scenario category, starts automatically; the full test button replays all
+30 runs and re-verifies every LLM answer) and, per run, **View incident logs
+analyzed by the LLM**, which shows the exact `incident_record.json` sent to
+Mistral 7B, the raw controller/OVS log excerpts, the recorded LLM answers
+with latency, and the grounding verdicts.
+
 ## Fallbacks
 
 | Situation | Fix |

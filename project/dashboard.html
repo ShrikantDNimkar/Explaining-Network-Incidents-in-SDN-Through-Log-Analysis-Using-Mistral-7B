@@ -66,6 +66,18 @@
   #livelog{font:11.5px "Source Code Pro",monospace;background:#171722;color:#D8F3DC;border-radius:8px;
         padding:10px 12px;max-height:210px;overflow:auto;white-space:pre-wrap;word-break:break-all}
   #livelog .llm{color:#7BD88F;font-weight:700}
+  .tbtn{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:7px 12px;
+        font:12px "Source Code Pro",monospace;cursor:pointer}
+  .tbtn:hover{opacity:.85}
+  .tbtn.ghost{background:#fff;color:var(--accent);border:1px solid var(--accent)}
+  #testlog{font:11.5px "Source Code Pro",monospace;background:#171722;color:#D8F3DC;border-radius:8px;
+        padding:10px 12px;max-height:190px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin-top:8px}
+  #testlog .llm{color:#7BD88F;font-weight:700}
+  #testlog .err{color:#F28B82;font-weight:700}
+  .logpre{font:11.5px "Source Code Pro",monospace;background:var(--surface);border:1px solid var(--hair);
+        border-radius:8px;padding:8px 10px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:6px 0}
+  details{margin:6px 0}
+  summary{font:12px "Source Code Pro",monospace;cursor:pointer;color:var(--accent)}
   svg text{font-family:"Source Code Pro",monospace}
   .legend{font:11px "Source Code Pro",monospace;color:var(--muted);margin-top:6px}
   footer{color:var(--muted);font:11px "Source Code Pro",monospace;padding:12px 28px;border-top:1px solid var(--hair)}
@@ -90,8 +102,18 @@
       </div>
       <div id="livealarms"></div>
     </div>
-    <h2 style="margin-top:12px">Console output (background)</h2>
+    <h2 style="margin-top:12px">Console output (background) <button id="btn-livelogs" class="tbtn ghost" style="margin-left:8px">incident logs analyzed by the LLM (live run)</button></h2>
     <div id="livelog" class="mono"></div>
+  </div>
+  <div class="card" id="testcard">
+    <h2>Tests <span id="teststate" class="chip">idle</span></h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button id="btn-quick" class="tbtn">Run quick test (each category)</button>
+      <button id="btn-full" class="tbtn ghost">Run full test (all 30 runs + grounding)</button>
+      <span class="legend">the quick test runs automatically when the server starts; full replays all 30 runs and re-verifies every LLM answer</span>
+    </div>
+    <div id="testsummary" class="mono" style="font-size:12px;margin-top:6px;color:var(--muted)"></div>
+    <div id="testlog" class="mono"></div>
   </div>
   <div class="grid">
     <div>
@@ -114,6 +136,8 @@
       <div class="card">
         <h2 id="run-title">Run</h2>
         <div id="run-meta" class="mono" style="font-size:12px;color:var(--muted)"></div>
+        <div style="margin:6px 0"><button id="btn-logs" class="tbtn ghost">View incident logs analyzed by the LLM</button></div>
+        <div id="logsview"></div>
         <div id="phases"></div>
         <h2 style="margin-top:14px">Probes</h2>
         <svg id="probe" viewBox="0 0 560 150" width="100%"></svg>
@@ -390,20 +414,95 @@
     }).join('\n');
     log.scrollTop = log.scrollHeight;
   }
+  function testPanel(s){
+    var st = document.getElementById('teststate');
+    var t = s.test;
+    if(!t){
+      st.textContent = 'idle'; st.className = 'chip';
+      document.getElementById('testsummary').textContent = '';
+      document.getElementById('testlog').innerHTML = '';
+      return;
+    }
+    st.textContent = t.mode + ': ' + t.state + (t.state==='done' ? (t.ok ? ' PASS' : ' FAIL') : '');
+    st.className = 'chip' + (t.state==='done' ? (t.ok ? ' ok' : ' alarm') : '');
+    document.getElementById('testsummary').textContent = t.summary || ('running since '+(t.started||''));
+    var log = document.getElementById('testlog');
+    log.innerHTML = (t.tail||[]).map(function(l){
+      var cls = /FAIL|Error|Traceback/.test(l) ? ' class="err"' : (/OK|PASSED/.test(l) ? ' class="llm"' : '');
+      return '<span'+cls+'>'+esc(l)+'</span>';
+    }).join('\n');
+    log.scrollTop = log.scrollHeight;
+  }
+  function postTest(mode){
+    fetch('/api/test', {method:'POST', headers:{'Content-Type':'application/json'},
+                        body: JSON.stringify({mode: mode})})
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        document.getElementById('testsummary').textContent =
+          j.started ? ('started ' + j.mode + ' test, watch this panel...') : (j.mode + ' test already running');
+      })
+      .catch(function(){
+        document.getElementById('testsummary').textContent =
+          'test API unavailable (open the dashboard via the served URL, not a baked file)';
+      });
+  }
+  function showLogs(d){
+    var el = document.getElementById('logsview');
+    if(d.error){ el.innerHTML = '<div class="mono" style="color:var(--bad)">'+esc(d.error)+'</div>'; return; }
+    var h = '<div class="mono" style="font-size:12px;color:var(--muted)">run '+esc(d.run_id)+
+      (d.ground_truth ? ' · scenario '+esc(d.ground_truth.scenario)+' · injected: '+esc(d.ground_truth.injected_action||'none')+
+        ' · <b>'+esc(d.ground_truth.note)+'</b>' : '') + '</div>';
+    if(d.llm_input_note) h += '<div class="mono" style="font-size:12px;color:var(--accent)">LLM input: '+esc(d.llm_input_note)+'</div>';
+    if(d.llm_input) h += '<details open><summary>incident_record.json (the record sent to Mistral 7B)</summary><pre class="logpre">'+esc(JSON.stringify(d.llm_input,null,1))+'</pre></details>';
+    (d.raw_logs||[]).forEach(function(f){
+      h += '<details><summary>'+esc(f.name)+' ('+f.bytes+' bytes, head shown)</summary><pre class="logpre">'+esc(f.head)+'</pre></details>';
+    });
+    (d.llm_answers||[]).forEach(function(a){
+      h += '<details><summary>LLM answer · '+esc(a.condition||'')+' · '+
+        (a.elapsed_ms!=null ? (a.elapsed_ms/1000).toFixed(1)+'s' : '')+
+        (a.eval_count_tokens ? ' · '+a.eval_count_tokens+' tokens' : '')+'</summary><pre class="logpre">'+esc(a.explanation_text||'')+'</pre></details>';
+    });
+    if(d.grounding && d.grounding.length){
+      h += '<details><summary>grounding verdicts for this run ('+d.grounding.length+')</summary><table><tr><th>condition</th><th>schema</th><th>quotes verbatim</th><th>link claims contradicted</th></tr>'+
+        d.grounding.map(function(r){
+          return '<tr><td>'+esc(r.condition)+'</td><td class="'+(r.schema_ok==='1'?'ok':'flag')+'">'+(r.schema_ok==='1'?'ok':'FAIL')+'</td><td>'+r.events_exact+'/'+r.events_quote+'</td><td class="'+(r.links_contradicted?'flag':'ok')+'">'+esc(r.links_contradicted||'none')+'</td></tr>';
+        }).join('')+'</table></details>';
+    }
+    if(d.live_events && d.live_events.length){
+      h += '<details><summary>live replay events ('+d.live_events.length+')</summary><pre class="logpre">'+
+        esc(d.live_events.map(function(e){ return JSON.stringify(e); }).join('\n'))+'</pre></details>';
+    }
+    el.innerHTML = h;
+  }
+  function loadLogs(runId){
+    if(!runId) return;
+    fetch('/api/logs?run='+encodeURIComponent(runId))
+      .then(function(r){ return r.json(); })
+      .then(showLogs)
+      .catch(function(){ showLogs({error:'log API unavailable (open the dashboard via the served URL, not a baked file)'}); });
+  }
   var current = 0;
+  document.getElementById('btn-quick').onclick = function(){ postTest('quick'); };
+  document.getElementById('btn-full').onclick = function(){ postTest('full'); };
+  document.getElementById('btn-logs').onclick = function(){
+    if(state && state.runs && state.runs.length) loadLogs(state.runs[current].run_id);
+  };
+  document.getElementById('btn-livelogs').onclick = function(){
+    if(state && state.live_run) loadLogs(state.live_run);
+  };
   function fill(s){
-    kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s);
+    kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s); testPanel(s);
     var sel = document.getElementById('runsel');
     sel.innerHTML = s.runs.map(function(r,i){return '<option value="'+i+'">'+r.run_id+'</option>';}).join('');
     sel.value = current;
-    sel.onchange = function(){current=+sel.value; showRun(s, s.runs[current]);};
+    sel.onchange = function(){current=+sel.value; showRun(s, s.runs[current]); loadLogs(s.runs[current].run_id);};
     document.getElementById('runlist').innerHTML = s.runs.map(function(r,i){
       return '<button data-i="'+i+'" class="'+(i===current?'sel':'')+'">'+r.run_id+' · '+r.scenario+'</button>';
     }).join('');
     Array.prototype.forEach.call(document.querySelectorAll('#runlist button'), function(b){
       b.onclick = function(){current=+b.getAttribute('data-i');
         Array.prototype.forEach.call(document.querySelectorAll('#runlist button'),function(x){x.className='';});
-        b.className='sel'; sel.value=current; showRun(s, s.runs[current]);};
+        b.className='sel'; sel.value=current; showRun(s, s.runs[current]); loadLogs(s.runs[current].run_id);};
     });
     if(s.runs.length) showRun(s, s.runs[current]);
   }

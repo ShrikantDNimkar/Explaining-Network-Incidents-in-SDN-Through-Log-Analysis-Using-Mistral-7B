@@ -119,6 +119,17 @@ tokens generated and seconds taken), and a dark tail of the console output
 too. The raw event stream stays in the "Live replay events" card, and the
 full output is also saved to `project/runs/<run>/livedemo_console.log`.
 
+The dashboard also has a **Tests** panel: the quick test (unit self-tests plus
+one replayed run per scenario category, checking the detected category matches
+the scenario) runs automatically when the server starts, and buttons allow
+re-running it or the full test (all 30 runs replayed plus re-verification of
+every recorded LLM answer against the raw evidence). Progress and the summary
+stream into the panel live. The **View incident logs analyzed by the LLM**
+button (per run, and for the live run) shows exactly what Mistral 7B analyzed:
+the `incident_record.json` prompt input, the raw log excerpts
+(`karaf_window.log`, OVS dumps, probes), the recorded LLM answers with their
+latency/token counts, and the grounding verdicts.
+
 On macOS (Docker Desktop 29.x VM has no OVS datapath) the packet-level
 injection is skipped automatically and a recorded run is replayed instead,
 but the detection and the Mistral 7B explanations still run live (Ollama on

@@ -9,12 +9,18 @@ New component (Group 11 enhancement). Three subcommands, standard library only:
       local Ollama model for an explanation, and append every event as one
       JSON line to the output NDJSON file (default: RUN_DIR/live_events.ndjson).
 
-  serve [--runs runs] [--port 8000] [--live FILE] [--log FILE]
+  serve [--runs runs] [--port 8000] [--live FILE] [--log FILE] [--autotest quick|full|none]
       Serve dashboard.html on localhost and keep /state.json fresh. Pass
       --live RUN_DIR/live_events.ndjson to stream replay events into the
       dashboard while `replay` is running in another terminal, and --log
       RUN_DIR/livedemo_console.log to tail the console output (the [live LLM]
       lines) into the dashboard's Live operations panel.
+      Endpoints: GET /api/logs?run=RUN_ID returns the incident logs the LLM
+      analyzed (incident_record.json input, raw log excerpts, recorded LLM
+      answers, grounding verdicts); POST /api/test {"mode": "quick"|"full"}
+      runs the self-tests in the background (quick = unit tests + one run per
+      scenario category, full = all 30 runs + grounding re-verification).
+      --autotest (default quick) starts the quick test when the server starts.
 
   render [--runs runs] [--out dashboard.html]
       Bake the whole campaign state into one self-contained dashboard.html
@@ -26,11 +32,15 @@ probes), never ground_truth.json, exactly like the campaign analysts.
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse, parse_qs
 
 from grounding_check import Facts, load_json, norm
 
@@ -110,17 +120,25 @@ def ord_diff(a, b):
         return 0
 
 
+def _num(v):
+    """Coerce probe values: some recorded probes store strings or null."""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def probe_alarm(run_dir, base_state):
     """Congestion detector: loss or RTT far above the baseline window."""
     windows = probe_windows(run_dir)
     base = windows.get("baseline") or []
-    base_loss = max((p.get("loss_pct") or 0.0 for p in base), default=0.0)
-    base_rtt = max((p.get("avg_rtt_ms") or 0.0 for p in base), default=0.0)
+    base_loss = max((_num(p.get("loss_pct")) for p in base), default=0.0)
+    base_rtt = max((_num(p.get("avg_rtt_ms")) for p in base), default=0.0)
     worst_loss, worst_rtt = base_loss, base_rtt
     for ph in ("post_inject_10s", "post_inject_30s", "post_inject_50s"):
         for p in windows.get(ph, []):
-            worst_loss = max(worst_loss, p.get("loss_pct") or 0.0)
-            worst_rtt = max(worst_rtt, p.get("avg_rtt_ms") or 0.0)
+            worst_loss = max(worst_loss, _num(p.get("loss_pct")))
+            worst_rtt = max(worst_rtt, _num(p.get("avg_rtt_ms")))
     if worst_loss >= 5.0 or (base_rtt > 0 and worst_rtt >= 5 * base_rtt and worst_rtt >= 50):
         return {"category": "congestion", "loss_pct": worst_loss, "avg_rtt_ms": worst_rtt}
     return None
@@ -272,8 +290,8 @@ def campaign_state(runs_dir, live_file=None):
             "injected_action": gt.get("injected_action"),
             "phases": phases,
             "answers": answers,
-            "probes": [{"t": p.get("time", "")[11:19], "loss": p.get("loss_pct", 0),
-                        "rtt": p.get("avg_rtt_ms", 0)} for p in probes],
+            "probes": [{"t": p.get("time", "")[11:19], "loss": _num(p.get("loss_pct")),
+                        "rtt": _num(p.get("avg_rtt_ms"))} for p in probes],
         })
     grounding = []
     gcsv = runs_dir / "grounding_report.csv"
@@ -303,14 +321,171 @@ def campaign_state(runs_dir, live_file=None):
     return state
 
 
+# ---------------------------------------------------------------- tests
+
+SCENARIOS = ["congestion", "host_disconnection", "link_failure", "normal", "switch_failure"]
+TEST_LOCK = threading.Lock()
+TEST_THREAD = {"t": None}
+
+
+def _test_paths(runs_dir):
+    runs_dir = Path(runs_dir)
+    return runs_dir / "_test_output.log", runs_dir / "_test_status.json"
+
+
+def replay_check(run_dir, out_path):
+    """Replay one recorded run at max speed and check the alarm category."""
+    run_dir = Path(run_dir)
+    evs = replay(run_dir, speed=1000.0, explain="none", out_path=out_path)
+    alarms = [e for e in evs if e["alarm"]]
+    scen = run_dir.name.rsplit("_r", 1)[0]
+    exp = None if scen == "normal" else scen
+    cats = sorted({e["category"] for e in alarms})
+    if exp is None:
+        ok = not alarms
+        detail = "no alarm, as expected for a normal run" if ok else "unexpected alarms %s" % cats
+    else:
+        ok = cats == [exp]
+        detail = "detected %s" % cats[0] if ok else "detected %s, expected %s" % (cats, exp)
+    return ok, "%s: %s (%d phases)" % (run_dir.name, detail, len(evs))
+
+
+def run_tests(mode, runs_dir, log_path, status_path):
+    """Background test run; progress goes to log_path, status to status_path."""
+    def log(msg):
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(msg + "\n")
+
+    def status(**kw):
+        st = {"mode": mode, "state": "running", "started": time.strftime("%H:%M:%S")}
+        try:
+            st.update(json.loads(Path(status_path).read_text()))
+        except Exception:
+            pass
+        st.update(kw)
+        Path(status_path).write_text(json.dumps(st))
+
+    Path(log_path).write_text("", encoding="utf-8")
+    log("=== %s test started %s (runs: %s) ===" % (mode.upper(), time.strftime("%Y-%m-%d %H:%M:%S"), runs_dir))
+    status()
+    ok_all = True
+    log("-- unit self-tests (test_enhancements.py)")
+    p = subprocess.run([sys.executable, "test_enhancements.py"], cwd=str(HERE),
+                       capture_output=True, text=True)
+    tail = (p.stdout + p.stderr).strip().splitlines()[-6:]
+    for l in tail:
+        log("   " + l)
+    unit_ok = p.returncode == 0 and any(l.strip() == "OK" for l in tail)
+    ok_all = ok_all and unit_ok
+    log("   unit tests: %s" % ("OK" if unit_ok else "FAILED"))
+    runs_dir = Path(runs_dir)
+    if mode == "quick":
+        todo = [runs_dir / (s + "_r01") for s in SCENARIOS
+                if (runs_dir / (s + "_r01") / "raw").is_dir()]
+    else:
+        todo = sorted(d for d in runs_dir.iterdir()
+                      if (d / "raw").is_dir() and (d / "ground_truth.json").exists())
+    log("-- detector replay: %d run(s) at max speed, rules explanations" % len(todo))
+    out_path = runs_dir / "_api_test_events.ndjson"
+    good = 0
+    for rd in todo:
+        try:
+            ok, detail = replay_check(rd, out_path)
+        except Exception as e:
+            ok, detail = False, "%s: error: %s" % (rd.name, e)
+        good += 1 if ok else 0
+        ok_all = ok_all and ok
+        log("   [%s] %s" % ("OK" if ok else "FAIL", detail))
+    log("   replay checks: %d/%d OK" % (good, len(todo)))
+    if mode == "full":
+        log("-- grounding check over all recorded LLM answers (grounding_check.py --runs runs)")
+        p = subprocess.run([sys.executable, "grounding_check.py", "--runs", "runs"], cwd=str(HERE),
+                           capture_output=True, text=True)
+        tail = (p.stdout + p.stderr).strip().splitlines()[-8:]
+        for l in tail:
+            log("   " + l)
+        ok_all = ok_all and p.returncode == 0
+    summary = "%s test %s: unit tests %s, %d/%d run checks OK%s" % (
+        mode, "PASSED" if ok_all else "FAILED",
+        "OK" if unit_ok else "FAILED", good, len(todo),
+        ", grounding re-verified" if mode == "full" else "")
+    log("=== %s ===" % summary)
+    status(state="done", finished=time.strftime("%H:%M:%S"), summary=summary, ok=bool(ok_all))
+
+
+# ---------------------------------------------------------------- LLM logs
+
+def logs_payload(runs_dir, run_id):
+    """Everything the LLM analyzed for one run: prompt input, raw logs, answers."""
+    if not run_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", run_id):
+        return {"error": "bad run id"}
+    rd = (Path(runs_dir) / run_id).resolve()
+    if rd.parent != Path(runs_dir).resolve() or not (rd / "raw").is_dir():
+        return {"error": "unknown run"}
+    out = {"run_id": run_id}
+    gt = rd / "ground_truth.json"
+    if gt.exists():
+        g = load_json(gt)
+        out["ground_truth"] = {"scenario": g.get("scenario"), "injected_action": g.get("injected_action"),
+                               "note": "ground truth is never shown to the detector or the LLM"}
+    rec = rd / "incident_record.json"
+    if rec.exists():
+        out["llm_input"] = load_json(rec)
+        out["llm_input_note"] = ("exactly what mistral_explain() sends to Ollama as the record "
+                                 "(the prompt truncates the JSON to 6000 chars)")
+    raw = []
+    for f in sorted((rd / "raw").iterdir()):
+        if f.is_file():
+            txt = f.read_text(errors="replace")
+            raw.append({"name": f.name, "bytes": f.stat().st_size,
+                        "head": "\n".join(txt.splitlines()[:60])})
+    out["raw_logs"] = raw
+    expl_dir = rd / "explanations"
+    expl = []
+    if expl_dir.is_dir():
+        for f in sorted(expl_dir.glob("*.json")):
+            m = load_json(f)
+            expl.append({"condition": m.get("condition"), "elapsed_ms": m.get("elapsed_ms"),
+                         "eval_count_tokens": m.get("eval_count_tokens"),
+                         "explanation_text": m.get("explanation_text")})
+    out["llm_answers"] = expl
+    gcsv = Path(runs_dir) / "grounding_report.csv"
+    if gcsv.exists():
+        import csv
+        with open(gcsv, newline="", encoding="utf-8") as fh:
+            out["grounding"] = [r for r in csv.DictReader(fh) if r.get("run_id") == run_id]
+    lev = rd / "live_events.ndjson"
+    if lev.exists():
+        out["live_events"] = [json.loads(l) for l in lev.read_text().splitlines() if l.strip()]
+    return out
+
+
 # ---------------------------------------------------------------- serve
 
-def serve(runs_dir, port, live_file, log_file=None):
+def serve(runs_dir, port, live_file, log_file=None, autotest="quick"):
     runs_dir = Path(runs_dir)
     page = (HERE / "dashboard.html").read_text(encoding="utf-8")
     # Build the campaign state once at startup; per-request we only refresh
-    # the timestamp and the live replay events (cheap file read).
+    # the timestamp, the live replay events, the log tail and the test status
+    # (cheap file reads).
     base_state = campaign_state(runs_dir)
+    test_log, test_status = _test_paths(runs_dir)
+    if live_file:
+        base_state["live_run"] = Path(live_file).resolve().parent.name
+
+    def start_test(mode):
+        with TEST_LOCK:
+            t = TEST_THREAD.get("t")
+            if t is not None and t.is_alive():
+                return False
+            t = threading.Thread(target=run_tests,
+                                 args=(mode, runs_dir, test_log, test_status), daemon=True)
+            TEST_THREAD["t"] = t
+            t.start()
+            return True
+
+    if autotest in ("quick", "full"):
+        start_test(autotest)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -323,9 +498,29 @@ def serve(runs_dir, port, live_file, log_file=None):
             self.end_headers()
             self.wfile.write(body)
 
+        def do_POST(self):
+            if self.path == "/api/test":
+                n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    mode = json.loads(self.rfile.read(n) or b"{}").get("mode", "quick")
+                except Exception:
+                    mode = "quick"
+                if mode not in ("quick", "full"):
+                    mode = "quick"
+                started = start_test(mode)
+                self._send(json.dumps({"started": started, "mode": mode}).encode(),
+                           "application/json")
+            else:
+                self.send_response(404)
+                self.end_headers()
+
         def do_GET(self):
             if self.path in ("/", "/dashboard.html"):
                 self._send(page.encode(), "text/html; charset=utf-8")
+            elif self.path.startswith("/api/logs"):
+                q = parse_qs(urlparse(self.path).query)
+                payload = logs_payload(runs_dir, (q.get("run") or [""])[0])
+                self._send(json.dumps(payload).encode(), "application/json")
             elif self.path == "/state.json":
                 state = dict(base_state)
                 state["generated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -339,6 +534,16 @@ def serve(runs_dir, port, live_file, log_file=None):
                     state["log_tail"] = lines[-40:]
                 else:
                     state.pop("log_tail", None)
+                if test_status.exists():
+                    try:
+                        st = json.loads(test_status.read_text())
+                        st["tail"] = (test_log.read_text(errors="replace").splitlines()[-40:]
+                                      if test_log.exists() else [])
+                        state["test"] = st
+                    except Exception:
+                        state.pop("test", None)
+                else:
+                    state.pop("test", None)
                 self._send(json.dumps(state).encode(), "application/json")
             else:
                 self.send_response(404)
@@ -378,6 +583,8 @@ def main():
     ps.add_argument("--port", type=int, default=8000)
     ps.add_argument("--live", default=None, help="NDJSON file with replay events")
     ps.add_argument("--log", default=None, help="console log file tailed into the dashboard")
+    ps.add_argument("--autotest", choices=["quick", "full", "none"], default="quick",
+                    help="test mode started automatically when the server starts")
     pe = sub.add_parser("render", help="bake a self-contained dashboard.html")
     pe.add_argument("--runs", default="runs")
     pe.add_argument("--out", default="dashboard.html")
@@ -390,7 +597,7 @@ def main():
                ", ".join("%s@%s" % (e["category"], e["phase"]) for e in alarms) or "none"))
         print("Events written to %s" % (args.out or (Path(args.run_dir) / "live_events.ndjson")))
     elif args.cmd == "serve":
-        serve(args.runs, args.port, args.live, args.log)
+        serve(args.runs, args.port, args.live, args.log, args.autotest)
     elif args.cmd == "render":
         render(args.runs, args.out)
 
