@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Group 11 Incident Console</title>
+<style>
+  :root{
+    --bg:#FBFBF8; --surface:#F5F4EF; --text:#171722; --muted:#6F6F84;
+    --hair:#DCDCE8; --accent:#0F766E; --bad:#B3261E; --warn:#8A6D00; --dark:#171722;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:15px/1.5 Inter,system-ui,sans-serif}
+  .mono{font-family:"Source Code Pro",ui-monospace,monospace}
+  header{padding:22px 28px 14px;border-bottom:1px solid var(--hair)}
+  header .eyebrow{font:11px "Source Code Pro",monospace;color:var(--muted);letter-spacing:.08em}
+  header h1{margin:4px 0 2px;font-size:24px;letter-spacing:-.02em}
+  header .sub{color:var(--muted);font-size:13px}
+  main{padding:18px 28px 40px;max-width:1240px}
+  .kpis{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0 20px}
+  .kpi{background:var(--surface);border:1px solid var(--hair);border-radius:10px;
+       padding:10px 14px;min-width:150px}
+  .kpi .v{font-size:24px;font-weight:700;color:var(--accent);letter-spacing:-.02em}
+  .kpi .l{font:11px "Source Code Pro",monospace;color:var(--muted)}
+  .grid{display:grid;grid-template-columns:380px 1fr;gap:18px;align-items:start}
+  .card{background:#fff;border:1px solid var(--hair);border-radius:12px;padding:16px;margin-bottom:16px}
+  .card h2{margin:0 0 10px;font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+  select{width:100%;padding:8px;border:1px solid var(--hair);border-radius:8px;background:#fff;font:inherit}
+  .runlist{max-height:420px;overflow:auto;margin-top:8px}
+  .runlist button{display:block;width:100%;text-align:left;background:none;border:0;
+       padding:7px 8px;border-radius:8px;cursor:pointer;font:13px "Source Code Pro",monospace;color:var(--text)}
+  .runlist button:hover{background:var(--surface)}
+  .runlist button.sel{background:var(--accent);color:#fff}
+  .chip{display:inline-block;padding:2px 8px;border-radius:99px;font:11px "Source Code Pro",monospace;
+        background:var(--surface);border:1px solid var(--hair);margin:2px 4px 2px 0}
+  .chip.alarm{background:#FDECEA;border-color:#F5C6C2;color:var(--bad);font-weight:700}
+  .chip.ok{color:var(--accent)}
+  table{border-collapse:collapse;width:100%;font:12.5px "Source Code Pro",monospace}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--hair);vertical-align:top}
+  th{color:var(--muted);font-weight:600}
+  .flag{color:var(--bad);font-weight:700}
+  .ok{color:var(--accent)}
+  #live{border-left:4px solid var(--accent);padding:4px 12px;margin:8px 0;
+        font:12.5px "Source Code Pro",monospace;max-height:220px;overflow:auto;background:var(--surface);border-radius:0 8px 8px 0}
+  svg text{font-family:"Source Code Pro",monospace}
+  .legend{font:11px "Source Code Pro",monospace;color:var(--muted);margin-top:6px}
+  footer{color:var(--muted);font:11px "Source Code Pro",monospace;padding:12px 28px;border-top:1px solid var(--hair)}
+</style>
+</head>
+<body>
+<header>
+  <div class="eyebrow">GROUP 11 · SECURITY OF SOFTWARE DEFINED NETWORKING</div>
+  <h1>Incident console</h1>
+  <div class="sub">Recorded 30-run SDN campaign · rule detector · Mistral 7B explanations · evidence grounding · generated <span id="gen" class="mono"></span></div>
+</header>
+<main>
+  <div class="kpis" id="kpis"></div>
+  <div class="grid">
+    <div>
+      <div class="card">
+        <h2>Topology (from ONOS baseline)</h2>
+        <svg id="topo" viewBox="0 0 340 240" width="100%"></svg>
+        <div class="legend" id="topo-legend"></div>
+      </div>
+      <div class="card">
+        <h2>Runs</h2>
+        <select id="runsel"></select>
+        <div class="runlist" id="runlist"></div>
+      </div>
+      <div class="card" id="livecard" style="display:none">
+        <h2>Live replay events</h2>
+        <div id="live"></div>
+      </div>
+    </div>
+    <div>
+      <div class="card">
+        <h2 id="run-title">Run</h2>
+        <div id="run-meta" class="mono" style="font-size:12px;color:var(--muted)"></div>
+        <div id="phases"></div>
+        <h2 style="margin-top:14px">Probes</h2>
+        <svg id="probe" viewBox="0 0 560 150" width="100%"></svg>
+        <div class="legend">loss % (top, red) · avg RTT ms (bottom, teal), over the run's probe sequence</div>
+      </div>
+      <div class="card">
+        <h2>Analyst answers</h2>
+        <div id="answers"></div>
+      </div>
+      <div class="card">
+        <h2>Grounding verdicts for this run</h2>
+        <div id="grounding"></div>
+      </div>
+      <div class="card">
+        <h2>Grounding summary, all answers</h2>
+        <div id="gsummary"></div>
+      </div>
+      <div class="card" id="telemetry-card" style="display:none">
+        <h2>Resource telemetry (telemetry.py call)</h2>
+        <svg id="telemetry" viewBox="0 0 560 170" width="100%"></svg>
+        <div class="legend">per condition, bars left to right: tokens/s (teal) and peak CPU % (red), measured via /proc while Ollama generated</div>
+        <div id="telemetry-table"></div>
+      </div>
+    </div>
+  </div>
+</main>
+<footer>Group 11 · Shrikant Nimkar and Eris Mustafa · evidence-only detection, no ground truth in the detector · localhost only</footer>
+<script>
+/*__STATE__*/
+(function(){
+  var state = window.STATE || null;
+  function refresh(){
+    if (state) return Promise.resolve(state);
+    return fetch('/state.json').then(function(r){return r.json();});
+  }
+  function esc(s){return String(s==null?'':s).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
+  function kpis(s){
+    var g = s.grounding||[];
+    var verbatim = g.reduce(function(a,r){return a+ +r.events_exact;},0);
+    var quotes  = g.reduce(function(a,r){return a+ +r.events_quote;},0);
+    var contra  = g.reduce(function(a,r){return a+(r.links_contradicted?r.links_contradicted.split(';').filter(Boolean).length:0);},0);
+    var wiring  = g.reduce(function(a,r){return a+(r.wiring_contradictions?r.wiring_contradictions.split(';').filter(Boolean).length:0);},0);
+    var liveAlarms = (s.live||[]).filter(function(e){return e.alarm;}).length;
+    var telCalls = (s.telemetry||[]).length;
+    var items = [
+      [s.runs.length, 'recorded runs'],
+      [quotes? verbatim+'/'+quotes : 'n/a', 'log quotes verbatim in evidence'],
+      [contra, 'link claims contradicted by evidence'],
+      [wiring, 'wiring-map catches (s2-eth3 trap)'],
+      [telCalls || 'n/a', 'measured telemetry calls'],
+      [liveAlarms, 'live replay alarms']
+    ];
+    document.getElementById('kpis').innerHTML = items.map(function(k){
+      return '<div class="kpi"><div class="v">'+esc(k[0])+'</div><div class="l">'+esc(k[1])+'</div></div>';
+    }).join('');
+    document.getElementById('gen').textContent = s.generated||'';
+  }
+  function topo(s, run){
+    var svg = document.getElementById('topo');
+    if(!s.topology){svg.innerHTML='';return;}
+    var sw = s.topology.switches, pos = {};
+    var cx=170, cy=120, r=78;
+    sw.forEach(function(name,i){
+      var a = -Math.PI/2 + i*2*Math.PI/sw.length;
+      pos[name] = [cx+r*Math.cos(a), cy+r*Math.sin(a)];
+    });
+    var out = [];
+    var bad = {};
+    if(run) run.phases.forEach(function(p){
+      (p.absent_links||[]).forEach(function(l){bad[l]=1;});
+      (p.unavailable_devices||[]).forEach(function(d){bad[d]=1;});
+    });
+    s.topology.links.forEach(function(l){
+      var p = l.split('-'), a=pos[p[0]], b=pos[p[1]];
+      var col = bad[l] ? '#B3261E' : '#ABAAA1';
+      out.push('<line x1="'+a[0]+'" y1="'+a[1]+'" x2="'+b[0]+'" y2="'+b[1]+'" stroke="'+col+'" stroke-width="'+(bad[l]?4:2)+'"/>');
+    });
+    sw.forEach(function(name){
+      var p=pos[name], col = bad[name] ? '#B3261E' : '#0F766E';
+      out.push('<circle cx="'+p[0]+'" cy="'+p[1]+'" r="17" fill="'+col+'"/>');
+      out.push('<text x="'+p[0]+'" y="'+p[1]+4+'" fill="#fff" font-size="11" text-anchor="middle">'+name+'</text>');
+    });
+    out.push('<text x="'+cx+'" y="'+(cy+4)+'" font-size="10" fill="#6F6F84" text-anchor="middle">'+s.topology.hosts+' hosts</text>');
+    svg.innerHTML = out.join('');
+    document.getElementById('topo-legend').textContent =
+      'wiring: ' + Object.keys(s.topology.wiring).slice(0,4).map(function(k){return k+'->'+s.topology.wiring[k];}).join(', ') + ' …';
+  }
+  function probeChart(run){
+    var svg = document.getElementById('probe');
+    if(!run || !run.probes || !run.probes.length){svg.innerHTML='';return;}
+    var ps = run.probes, W=560, H=150, pad=8;
+    var maxLoss = Math.max(1, Math.max.apply(null, ps.map(function(p){return p.loss;})));
+    var maxRtt = Math.max(1, Math.max.apply(null, ps.map(function(p){return p.rtt;})));
+    function pts(key, max, y0, h, color){
+      var step = (W-2*pad)/(ps.length-1||1);
+      var d = ps.map(function(p,i){
+        return (i===0?'M':'L')+(pad+i*step).toFixed(1)+','+(y0 - h*(p[key]/max)).toFixed(1);
+      }).join(' ');
+      return '<path d="'+d+'" fill="none" stroke="'+color+'" stroke-width="2"/>';
+    }
+    svg.innerHTML = pts('loss', maxLoss, 60, 48, '#B3261E') + pts('rtt', maxRtt, 140, 60, '#0F766E') +
+      '<text x="'+pad+'" y="14" font-size="10" fill="#B3261E">loss %</text>' +
+      '<text x="'+pad+'" y="70" font-size="10" fill="#6F6F84">loss max '+maxLoss.toFixed(1)+'%</text>' +
+      '<text x="'+pad+'" y="94" font-size="10" fill="#0F766E">rtt ms</text>' +
+      '<text x="'+pad+'" y="148" font-size="10" fill="#6F6F84">rtt max '+maxRtt.toFixed(1)+' ms</text>';
+  }
+  function showRun(s, run){
+    document.getElementById('run-title').textContent = run.run_id;
+    document.getElementById('run-meta').textContent =
+      'scenario: '+run.scenario+' · injected: '+(run.injected_action||'none');
+    document.getElementById('phases').innerHTML = run.phases.map(function(p){
+      var cls = p.category==='none' ? 'chip ok' : 'chip alarm';
+      var det = p.category==='none' ? 'no change' : p.category+
+        (p.absent_links.length?' · '+p.absent_links.join(','):'')+
+        (p.unavailable_devices.length?' · down: '+p.unavailable_devices.join(','):'')+
+        (p.missing_hosts?' · missing hosts: '+p.missing_hosts:'');
+      return '<span class="'+cls+'">'+p.phase+': '+det+'</span>';
+    }).join('');
+    probeChart(run);
+    topo(s, run);
+    var ans = Object.keys(run.answers||{}).map(function(k){
+      var a = run.answers[k];
+      var ms = a.elapsed_ms==null?'':(a.elapsed_ms<1000? a.elapsed_ms+' ms' : (a.elapsed_ms/1000).toFixed(1)+' s');
+      return '<tr><td>'+k+'</td><td>'+(a.category||'<span class="flag">no category</span>')+'</td><td>'+ms+'</td></tr>';
+    }).join('');
+    document.getElementById('answers').innerHTML = '<table><tr><th>condition</th><th>category</th><th>runtime</th></tr>'+ans+'</table>';
+    var g = (s.grounding||[]).filter(function(r){return r.run_id===run.run_id;});
+    document.getElementById('grounding').innerHTML = g.length ?
+      '<table><tr><th>condition</th><th>schema</th><th>quotes verbatim</th><th>claims contradicted</th><th>wiring catches</th></tr>'+
+      g.map(function(r){
+        return '<tr><td>'+r.condition+'</td><td class="'+(r.schema_ok==='1'?'ok':'flag')+'">'+(r.schema_ok==='1'?'ok':'FAIL')+'</td><td>'+r.events_exact+'/'+r.events_quote+'</td><td class="'+(r.links_contradicted?'flag':'ok')+'">'+esc(r.links_contradicted||'none')+'</td><td class="'+(r.wiring_contradictions?'flag':'ok')+'">'+esc(r.wiring_contradictions||'none')+'</td></tr>';
+      }).join('')+'</table>' : '<div class="mono" style="color:var(--muted)">run grounding_check.py first</div>';
+  }
+  function gsummary(s){
+    var by = {};
+    (s.grounding||[]).forEach(function(r){
+      var c = by[r.condition] = by[r.condition] || {n:0,schema:0,verbatim:0,quotes:0,contra:0,wiring:0};
+      c.n++; c.schema+= +r.schema_ok; c.verbatim+= +r.events_exact; c.quotes+= +r.events_quote;
+      c.contra += r.links_contradicted?r.links_contradicted.split(';').filter(Boolean).length:0;
+      c.wiring += r.wiring_contradictions?r.wiring_contradictions.split(';').filter(Boolean).length:0;
+    });
+    document.getElementById('gsummary').innerHTML = '<table><tr><th>condition</th><th>answers</th><th>schema ok</th><th>quotes verbatim</th><th>contradicted</th><th>wiring catches</th></tr>'+
+      Object.keys(by).map(function(k){var c=by[k];
+        return '<tr><td>'+k+'</td><td>'+c.n+'</td><td>'+c.schema+'</td><td>'+c.verbatim+'/'+c.quotes+'</td><td>'+c.contra+'</td><td>'+c.wiring+'</td></tr>';
+      }).join('')+'</table>';
+  }
+  function telemetry(s){
+    var rows = s.telemetry||[];
+    var card = document.getElementById('telemetry-card');
+    if(!rows.length){card.style.display='none';return;}
+    card.style.display='block';
+    var by = {};
+    rows.forEach(function(r){
+      var c = by[r.condition] = by[r.condition] || {n:0,tps:[],cpu:[],rss:[],tot:[]};
+      c.n++;
+      if(r.tokens_per_s!=='') c.tps.push(+r.tokens_per_s);
+      if(r.cpu_pct_max!=='') c.cpu.push(+r.cpu_pct_max);
+      if(r.rss_mb_max!=='') c.rss.push(+r.rss_mb_max);
+      if(r.total_s!=='') c.tot.push(+r.total_s);
+    });
+    var conds = Object.keys(by);
+    var avg = function(a){return a.length? a.reduce(function(x,y){return x+y;},0)/a.length : 0;};
+    var maxTps = Math.max(1, Math.max.apply(null, conds.map(function(k){return Math.max(1, avg(by[k].tps));})));
+    var maxCpu = Math.max(1, Math.max.apply(null, conds.map(function(k){return Math.max(1, avg(by[k].cpu));})));
+    var W=560, groupW = W/Math.max(1,conds.length), out=[];
+    conds.forEach(function(k,i){
+      var g = by[k], x = i*groupW + groupW*0.2, bw = groupW*0.25;
+      var tps = avg(g.tps), cpu = avg(g.cpu);
+      var h1 = 120*(tps/maxTps), h2 = 120*(cpu/maxCpu);
+      out.push('<rect x="'+(x)+'" y="'+(130-h1)+'" width="'+bw+'" height="'+h1+'" fill="#0F766E" rx="2"/>');
+      out.push('<rect x="'+(x+bw+4)+'" y="'+(130-h2)+'" width="'+bw+'" height="'+h2+'" fill="#B3261E" rx="2"/>');
+      out.push('<text x="'+(x+bw)+'" y="145" font-size="10" fill="#6F6F84" text-anchor="middle">'+esc(k)+'</text>');
+      out.push('<text x="'+(x+bw/2)+'" y="'+(126-h1)+'" font-size="9" fill="#0F766E" text-anchor="middle">'+tps.toFixed(1)+'</text>');
+      out.push('<text x="'+(x+bw*1.5+4)+'" y="'+(126-h2)+'" font-size="9" fill="#B3261E" text-anchor="middle">'+cpu.toFixed(0)+'%</text>');
+    });
+    out.push('<line x1="0" y1="130" x2="'+W+'" y2="130" stroke="#DCDCE8"/>');
+    document.getElementById('telemetry').innerHTML = out.join('');
+    document.getElementById('telemetry-table').innerHTML =
+      '<table><tr><th>condition</th><th>calls</th><th>tok/s avg</th><th>total_s avg</th><th>cpu% max avg</th><th>rssMB max avg</th></tr>'+
+      conds.map(function(k){var g=by[k];
+        return '<tr><td>'+esc(k)+'</td><td>'+g.n+'</td><td>'+avg(g.tps).toFixed(2)+'</td><td>'+avg(g.tot).toFixed(1)+'</td><td>'+avg(g.cpu).toFixed(0)+'</td><td>'+avg(g.rss).toFixed(0)+'</td></tr>';
+      }).join('')+'</table>';
+  }
+  function live(s){
+    var card = document.getElementById('livecard');
+    if(!s.live || !s.live.length){card.style.display='none';return;}
+    card.style.display='block';
+    document.getElementById('live').innerHTML = s.live.slice(-40).map(function(e){
+      return '<div><b>t='+e.t+'s</b> '+e.phase+' → '+(e.alarm?'<span class="flag">'+e.category+'</span>':'<span class="ok">no change</span>')+
+        (e.explain?' · explain['+e.explain.source+']: '+esc((e.explain.category||e.explain.network_impact||'').slice(0,60)):'' )+'</div>';
+    }).join('');
+  }
+  var current = 0;
+  function fill(s){
+    kpis(s); gsummary(s); telemetry(s); live(s);
+    var sel = document.getElementById('runsel');
+    sel.innerHTML = s.runs.map(function(r,i){return '<option value="'+i+'">'+r.run_id+'</option>';}).join('');
+    sel.value = current;
+    sel.onchange = function(){current=+sel.value; showRun(s, s.runs[current]);};
+    document.getElementById('runlist').innerHTML = s.runs.map(function(r,i){
+      return '<button data-i="'+i+'" class="'+(i===current?'sel':'')+'">'+r.run_id+' · '+r.scenario+'</button>';
+    }).join('');
+    Array.prototype.forEach.call(document.querySelectorAll('#runlist button'), function(b){
+      b.onclick = function(){current=+b.getAttribute('data-i');
+        Array.prototype.forEach.call(document.querySelectorAll('#runlist button'),function(x){x.className='';});
+        b.className='sel'; sel.value=current; showRun(s, s.runs[current]);};
+    });
+    if(s.runs.length) showRun(s, s.runs[current]);
+  }
+  function tick(){
+    refresh().then(function(s){ state=s; fill(s); }).catch(function(){}).then(function(){ setTimeout(tick, 1500); });
+  }
+  tick();
+})();
+</script>
+</body>
+</html>

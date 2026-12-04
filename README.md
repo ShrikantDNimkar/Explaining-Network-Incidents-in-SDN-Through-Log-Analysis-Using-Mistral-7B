@@ -11,11 +11,6 @@ congestion, host disconnection, plus normal controls), and an analysis pipeline
 that explains each incident three ways: a rule-based baseline and Mistral 7B on
 raw and on structured evidence.
 
-**New here?** [QUICKSTART.md](QUICKSTART.md) is the fast path from a clean
-machine to reproduced results in three commands, and [ARCHITECTURE.md](ARCHITECTURE.md)
-explains how the testbed, the campaign, the evidence pipeline, and the
-evaluation rubric fit together. This README is the full reference.
-
 ## One-time preparation
 
 1. Requirements: a Linux machine with **Docker Engine + Compose v2** and
@@ -60,97 +55,36 @@ Convenience commands:
     ./group11 logs [onos|sdn-lab]  follow container logs
     ssh -p 2222 mininet@localhost  interactive lab access (mininet/mininet)
 
+Analysis and operations add-ons (host python3 only, testbed can stay down):
+
+    ./group11 console serve --runs project/runs --port 8000
+        live dashboard at http://127.0.0.1:8000: topology, per-run phases,
+        probe charts, analyst answers, grounding verdicts, telemetry
+    ./group11 console replay runs/link_failure_r01 --speed 10 --explain rules
+        replay one recorded run through the evidence-only detector; pair with
+        `console serve --live runs/link_failure_r01/live_events.ndjson` for a
+        live demo
+    ./group11 console render --runs runs --out dashboard.html
+        bake the whole campaign into one self-contained HTML file
+    python3 project/grounding_check.py --runs project/runs
+        verify every explanation against the raw evidence (quote verbatim
+        matching, link-claim contradictions, wiring-map catches) and write
+        runs/grounding_report.csv / .json
+    ./group11 telemetry call --prompt-file prompt.txt --condition mistral_raw --run-id link_failure_r01
+        one measured Ollama call: samples the ollama process via /proc while
+        the call runs and appends a row to runs/telemetry.csv
+    ./group11 telemetry summarize
+        per-condition aggregates (tokens/s, wall time, peak CPU %, peak RSS)
+    ./group11 sec-audit
+        security audit of this package and the host; exits 1 on HIGH findings
+        (usable as a pre-demo gate)
+
 ## What each mode does
 
 | Mode | Steps |
 |---|---|
 | `experiment` | build images, start ONOS + lab, activate `openflow-base`/`openflow`/`fwd`, run the 30-run campaign (ONOS restart before every family and before every switch_failure run, per the project protocol), audit all 30 runs against acceptance criteria, regenerate the experiment matrix, preprocess evidence, rule baseline, Mistral stage (60 calls), evaluate. |
 | `analysis` | start the lab container only, preprocess the recorded evidence, rule baseline, Mistral stage (60 calls), evaluate. |
-
-## Running on macOS
-
-macOS is supported through Docker Desktop. Versions from 4.27 through the 4.x
-line had the Open vSwitch datapath **built into the VM kernel**, so no custom
-kernel and no extra VM were needed. **Current Docker Desktop versions
-(verified on 29.x) no longer ship that kernel module**, which means
-`./group11 experiment` (live Mininet topology) cannot run on such a Mac: the
-launcher detects it, prints a NOTE, and `experiment` exits early with
-guidance. `./group11 up`, `check`, and `analysis` work on every version, and
-`analysis` (the full Mistral replay) is the intended Mac workflow.
-
-One-time Mac preparation:
-
-1. Install a current Docker Desktop. In Settings > Resources give the VM at
-   least 8 GB of memory. On Apple silicon keep Settings > General >
-   "Use Rosetta for x86_64/amd64 emulation" enabled (it is the default).
-2. The upstream ONOS image has no arm64 build. docker-compose.yml pins
-   `platform: linux/amd64`, so on Apple silicon the controller runs under
-   Rosetta and warms up noticeably slower (up to about 3 minutes); the
-   launcher's activation retry covers it. If you ever see "ONOS applications
-   did not reach ACTIVE state" on a Mac, simply re-run `./group11 up`.
-3. Install the native Mac Ollama app (https://ollama.com/download or
-   `brew install --cask ollama`), quit it, run
-   `launchctl setenv OLLAMA_HOST 0.0.0.0`, start it again, then
-   `ollama pull mistral`. On Apple silicon Ollama uses Metal, so the Mistral
-   stage is faster than on an x86 CPU laptop.
-4. macOS ships without `python3` until the Command Line Tools are present:
-   if a dialog offers them, accept it, or run `xcode-select --install` once.
-5. If macOS asks whether to allow incoming connections for Ollama on port
-   11434, click Allow.
-
-Everything else is identical: `./group11 check`, `./group11 up` (ONOS GUI at
-http://localhost:8181), or `./group11 analysis` to replay the recorded
-evidence without re-running the campaign. On Docker Desktop versions without
-the Open vSwitch module, run the campaign on your Linux host and replay it
-on the Mac. The launcher detects macOS automatically (controller reached
-via the published port, datapath probed inside the Docker VM).
-
-End-to-end verified on Debian-based Linux (Kali rolling, Ubuntu 22.04 VM);
-the analysis replay is verified on Apple silicon (M1 Pro, Docker Desktop
-with Rosetta emulation, Ollama on Apple Metal). If anything misbehaves on
-your platform, open an issue.
-
-## Reproduction notes
-
-Reference results were produced on the original host (Windows/WSL2, custom
-kernel). The campaign has since been repeated end to end on a second Linux
-host (Kali rolling), and the analysis stage was replayed from scratch on
-Apple silicon (M1 Pro, MacBook Pro 16, Docker Desktop + native Ollama on
-Apple Metal, 60 fresh Mistral 7B calls):
-
-- `mistral_raw`: 25/30 identification accuracy, identical to the report; all
-  30 raw classifications matched the recorded run.
-- `mistral_structured`: 23/30 vs 24/30 in the report. The single differing
-  run (normal_r01) committed to `congestion` on a no-incident run where the
-  recorded run correctly abstained (`insufficient_evidence`); both cited the
-  same observed events, so the divergence is sampling-level, not input drift.
-- Runtime: about 24 s per raw call and 31 s per structured call on Metal,
-  roughly 10-15x faster than the CPU reference (242 s / 453 s).
-- The baseline is deterministic and reproduced exactly (26/30, 86.7%).
-
-Fresh Apple silicon outputs live in `runs/<run>/explanations/`; the recorded
-report originals are preserved per run in `runs/<run>/explanations_report/`.
-
-## Screenshots and demo video
-
-Visual material lives in [`docs/media/`](docs/media), with
-[docs/media/CAPTURING.md](docs/media/CAPTURING.md) documenting exactly what
-each shot shows, how it was captured, and the naming scheme. Once the files
-below exist in `docs/media/`, remove the surrounding HTML comment to render
-them here.
-
-<!-- Screenshots and demo video: uncomment each line as its file lands in docs/media/
-![ONOS GUI with the ring topology](docs/media/onos-gui-topology.png)
-![Campaign progress](docs/media/campaign-progress.png)
-![Analysis pipeline complete](docs/media/analysis-complete.png)
-![Evaluation summary](docs/media/evaluation-summary.png)
-![Launcher usage](docs/media/group11-usage.png)
-Demo video: [group11-demo.mp4](docs/media/group11-demo.mp4)
--->
-
-Planned demo video (60-90 s): `check` -> `up` -> ONOS GUI -> campaign ->
-Mistral calls -> final evaluation; the capture script is in
-[docs/media/CAPTURING.md](docs/media/CAPTURING.md).
 
 ## Results
 
@@ -177,11 +111,7 @@ Reference results from the project report:
 ## Package contents
 
 ```
-QUICKSTART.md         fast path: reproduce the project in three commands
-ARCHITECTURE.md       how the pieces fit together (topology, pipeline, rubric)
-LICENSE              MIT License (Eris Mustafa & Shrikant Nimkar)
 README.md            this file
-docs/media/           screenshots + demo video (see docs/media/CAPTURING.md)
 Dockerfile           lab image: ubuntu:20.04, Mininet 2.3.0, OVS, docker CLI, iperf, sshd:2222
 entrypoint.sh        lab container entrypoint (module load, OVS start, sshd)
 docker-compose.yml   ONOS (10.0.0.10) + privileged sdn-lab (10.0.0.20) on sdn-net
@@ -193,7 +123,6 @@ project/             project scripts, recorded 30-run evidence and results
 
 | Symptom | Fix |
 |---|---|
-| `experiment` stops early on macOS (no Open vSwitch datapath) | current Docker Desktop versions dropped the kernel module: run the campaign on a Linux host and use `./group11 analysis` on the Mac (see "Running on macOS" above). |
 | `host kernel has no Open vSwitch datapath` | `sudo apt-get install -y linux-modules-extra-$(uname -r) openvswitch-switch` and re-run. |
 | Port 8181 or 2222 already in use | edit the `ports:` lines in `docker-compose.yml`. |
 | `Ollama is installed but still unreachable` | ensure `OLLAMA_HOST=0.0.0.0` (systemd override is at `/etc/systemd/system/ollama.service.d/override.conf`), restart Ollama, and check the firewall (`sudo ufw status`; Docker's bridge must be allowed). |
@@ -210,3 +139,7 @@ project/             project scripts, recorded 30-run evidence and results
 - The lab container is privileged and mounts the Docker socket: that is what
   Mininet's kernel datapath and the ONOS Karaf log capture require. Run this
   package on a machine you control.
+- Run `./group11 sec-audit` before a demo or a push: it lists the exact
+  findings above (Docker socket mount, privileged container, published
+  ports, hardcoded `onos:rocks`, Ollama on all interfaces) with fixes, and
+  exits non-zero while any HIGH finding is present.

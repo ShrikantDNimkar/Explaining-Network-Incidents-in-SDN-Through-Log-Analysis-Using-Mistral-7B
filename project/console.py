@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Live incident console: detect, explain, and visualise recorded SDN runs.
+
+New component (Group 11 enhancement). Three subcommands, standard library only:
+
+  replay RUN_DIR [--speed N] [--explain rules|mistral|none] [--out FILE]
+      Replay one recorded run phase by phase (baseline, post_inject_10s, ...,
+      recovery), run the rule-based detector at each phase, optionally ask a
+      local Ollama model for an explanation, and append every event as one
+      JSON line to the output NDJSON file (default: RUN_DIR/live_events.ndjson).
+
+  serve [--runs runs] [--port 8000] [--live FILE]
+      Serve dashboard.html on localhost and keep /state.json fresh. Pass
+      --live RUN_DIR/live_events.ndjson to stream replay events into the
+      dashboard while `replay` is running in another terminal.
+
+  render [--runs runs] [--out dashboard.html]
+      Bake the whole campaign state into one self-contained dashboard.html
+      that can be opened from disk with no server.
+
+The detector only reads the recorded raw evidence (REST snapshots, OVS dumps,
+probes), never ground_truth.json, exactly like the campaign analysts.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from grounding_check import Facts, load_json, norm
+
+PHASES = ["baseline", "post_inject_10s", "post_inject_30s", "post_inject_50s", "recovery"]
+HERE = Path(__file__).resolve().parent
+
+
+# ---------------------------------------------------------------- detector
+
+def state_of(run_dir, phase):
+    return load_json(Path(run_dir) / "raw" / ("rest_%s.json" % phase))["state"]
+
+
+def link_set(facts, state):
+    out = set()
+    for link in state["links"]["links"]:
+        a = facts.devices[link["src"]["device"]]["name"]
+        b = facts.devices[link["dst"]["device"]]["name"]
+        out.add(tuple(sorted((a, b))))
+    return out
+
+
+def host_set(state):
+    return {h["mac"] for h in state["hosts"]["hosts"]}
+
+
+def detect_change(facts, state, base_state):
+    """Compare one phase against the baseline. Evidence only, no ground truth."""
+    changes = {
+        "absent_links": sorted("-".join(l) for l in facts.links_baseline - link_set(facts, state)),
+        "unavailable_devices": sorted(
+            facts.devices[d["id"]]["name"] for d in state["devices"]["devices"] if not d.get("available")),
+        "missing_hosts": len(host_set(base_state) - host_set(state)),
+    }
+    if changes["unavailable_devices"]:
+        # A dead switch also removes its links from the REST view, so this
+        # check must come first.
+        category = "switch_failure"
+    elif changes["absent_links"]:
+        category = "link_failure"
+    elif changes["missing_hosts"]:
+        category = "host_disconnection"
+    else:
+        category = "none"
+    changes["category"] = category
+    return changes
+
+
+def probe_windows(run_dir):
+    """Bucket probe measurements by phase using the REST capture timestamps."""
+    run_dir = Path(run_dir)
+    probes = load_json(run_dir / "raw" / "probes.json")
+    times = []
+    for ph in PHASES:
+        p = run_dir / "raw" / ("rest_%s.json" % ph)
+        if p.exists():
+            times.append((ph, load_json(p).get("captured_at", "")))
+    out = {ph: [] for ph, _ in times}
+    for probe in probes:
+        t = probe.get("time", "")
+        best = min(times, key=lambda pt: abs(ord_diff(pt[1], t))) if times else None
+        if best:
+            out[best[0]].append(probe)
+    return out
+
+
+def ord_diff(a, b):
+    """Crude ISO-8601 string distance so probes bucket to the nearest phase."""
+    if not a or not b:
+        return 0
+    import datetime as dt
+    try:
+        ta = dt.datetime.fromisoformat(a.replace("Z", "+00:00"))
+        tb = dt.datetime.fromisoformat(b.replace("Z", "+00:00"))
+        return (ta - tb).total_seconds()
+    except ValueError:
+        return 0
+
+
+def probe_alarm(run_dir, base_state):
+    """Congestion detector: loss or RTT far above the baseline window."""
+    windows = probe_windows(run_dir)
+    base = windows.get("baseline") or []
+    base_loss = max((p.get("loss_pct") or 0.0 for p in base), default=0.0)
+    base_rtt = max((p.get("avg_rtt_ms") or 0.0 for p in base), default=0.0)
+    worst_loss, worst_rtt = base_loss, base_rtt
+    for ph in ("post_inject_10s", "post_inject_30s", "post_inject_50s"):
+        for p in windows.get(ph, []):
+            worst_loss = max(worst_loss, p.get("loss_pct") or 0.0)
+            worst_rtt = max(worst_rtt, p.get("avg_rtt_ms") or 0.0)
+    if worst_loss >= 5.0 or (base_rtt > 0 and worst_rtt >= 5 * base_rtt and worst_rtt >= 50):
+        return {"category": "congestion", "loss_pct": worst_loss, "avg_rtt_ms": worst_rtt}
+    return None
+
+
+def rules_explain(changes):
+    """Deterministic explanation from the detected changes (the hot path)."""
+    cat = changes["category"]
+    if cat == "link_failure":
+        impact = "Switch-to-switch link(s) %s left the topology; traffic must use the redundant path." % ", ".join(changes["absent_links"])
+        cause = "A switch-to-switch link was disabled."
+        checks = ["Verify interface state on both endpoints with ip link",
+                  "Confirm the alternate path carries the traffic (flow counters)"]
+    elif cat == "switch_failure":
+        impact = "Switch(es) %s unavailable to the controller." % ", ".join(changes["unavailable_devices"])
+        cause = "A switch disconnected from the controller."
+        checks = ["Check the switch process and its OpenFlow channel", "Inspect controller logs for Device ... disconnected"]
+    elif cat == "host_disconnection":
+        impact = "%d host(s) missing from the controller view." % changes["missing_hosts"]
+        cause = "A host interface went down."
+        checks = ["Ping the host from a neighbour", "Check the host port state on its edge switch"]
+    elif cat == "congestion":
+        impact = "Loss %.1f%%, avg RTT %.1f ms in the inject window." % (changes.get("loss_pct", 0), changes.get("avg_rtt_ms", 0))
+        cause = "Impairment (delay or loss) on a path."
+        checks = ["Run iperf3 between endpoints", "Inspect netem qdisc on the path"]
+    else:
+        impact = "No topology or probe change detected."
+        cause = "No incident."
+        checks = []
+    return {"category": cat, "network_impact": impact, "likely_cause": cause,
+            "evidence": ["%d absent links, %d unavailable devices, %d missing hosts" %
+                         (len(changes["absent_links"]), len(changes["unavailable_devices"]), changes["missing_hosts"])],
+            "operator_checks": checks}
+
+
+def mistral_explain(run_dir, ollama_url, timeout_s=600):
+    """Ask a local Ollama model for an explanation of the structured record."""
+    record = load_json(Path(run_dir) / "incident_record.json")
+    prompt = ("You are an SDN incident analyst. Explain this incident record as JSON with keys "
+              "incident_category, network_impact, likely_cause, operator_checks.\n"
+              "Record:\n" + json.dumps(record)[:6000])
+    body = json.dumps({"model": "mistral:latest", "prompt": prompt, "stream": False,
+                       "format": "json", "options": {"temperature": 0, "num_ctx": 8192}}).encode()
+    req = urllib.request.Request(ollama_url.rstrip("/") + "/api/generate", data=body,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        out = json.loads(resp.read().decode())
+    return {"raw": out.get("response", "")[:4000], "eval_count": out.get("eval_count"),
+            "total_s": round(out.get("total_duration", 0) / 1e9, 1)}
+
+
+# ---------------------------------------------------------------- replay
+
+def replay(run_dir, speed=10.0, explain="rules", out_path=None, ollama_url=None):
+    run_dir = Path(run_dir)
+    facts = Facts(run_dir)
+    base_state = state_of(run_dir, "baseline")
+    out_path = Path(out_path) if out_path else run_dir / "live_events.ndjson"
+    times = {}
+    for ph in PHASES:
+        p = run_dir / "raw" / ("rest_%s.json" % ph)
+        if p.exists():
+            times[ph] = load_json(p).get("captured_at", "")
+    t0 = times.get("baseline", "")
+    events = []
+    start = time.monotonic()
+    prev_ev = 0.0
+    ever_unavailable = set()
+    with open(out_path, "w", encoding="utf-8") as fh:
+        for ph in PHASES:
+            if ph not in times:
+                continue
+            t_ev = abs(ord_diff(times[ph], t0))
+            time.sleep(max(0.0, (t_ev - prev_ev) / max(speed, 0.1)))
+            prev_ev = t_ev
+            rel = round(time.monotonic() - start, 1)
+            st = state_of(run_dir, ph)
+            changes = detect_change(facts, st, base_state)
+            ever_unavailable |= set(changes["unavailable_devices"])
+            if changes["category"] == "link_failure" and ever_unavailable:
+                # Links still absent at recovery after a switch failure: the
+                # absent links all touch the switch that went down.
+                endpoints = {ep for l in changes["absent_links"] for ep in l.split("-")}
+                if endpoints & ever_unavailable:
+                    changes["category"] = "switch_failure"
+            cong = probe_alarm(run_dir, base_state) if ph.startswith("post_inject") else None
+            if cong and changes["category"] == "none":
+                changes.update(cong)
+            alarm = changes["category"] != "none"
+            ev = {"t": round(rel, 1), "phase": ph, "alarm": alarm,
+                  "category": changes["category"], "changes": changes}
+            if alarm and explain != "none":
+                if explain == "mistral" and ollama_url:
+                    ev["explain"] = mistral_explain(run_dir, ollama_url)
+                else:
+                    ev["explain"] = rules_explain(changes)
+                ev["explain"]["source"] = explain
+            fh.write(json.dumps(ev) + "\n")
+            events.append(ev)
+    return events
+
+
+# ---------------------------------------------------------------- state
+
+def campaign_state(runs_dir, live_file=None):
+    runs_dir = Path(runs_dir)
+    runs = []
+    for run_dir in sorted(d for d in runs_dir.iterdir() if (d / "raw").is_dir() and (d / "ground_truth.json").exists()):
+        gt = load_json(run_dir / "ground_truth.json")
+        facts = Facts(run_dir)
+        base_state = state_of(run_dir, "baseline")
+        phases = []
+        for ph in PHASES:
+            p = run_dir / "raw" / ("rest_%s.json" % ph)
+            if not p.exists():
+                continue
+            st = load_json(p)["state"]
+            changes = detect_change(facts, st, base_state)
+            phases.append({"phase": ph, "category": changes["category"],
+                           "absent_links": changes["absent_links"],
+                           "unavailable_devices": changes["unavailable_devices"],
+                           "missing_hosts": changes["missing_hosts"]})
+        answers = {}
+        expl_dir = run_dir / "explanations"
+        if expl_dir.is_dir():
+            for f in sorted(expl_dir.glob("*.json")):
+                meta = load_json(f)
+                text = meta.get("explanation_text") or json.dumps(meta.get("explanation", {}))
+                import re as _re
+                m = _re.search(r'"(?:incident_category|category)"\s*:\s*"([^"]*)"', text)
+                answers[f.stem] = {"category": m.group(1) if m else None,
+                                   "elapsed_ms": meta.get("elapsed_ms")}
+        probes = load_json(run_dir / "raw" / "probes.json") if (run_dir / "raw" / "probes.json").exists() else []
+        runs.append({
+            "run_id": run_dir.name, "scenario": gt.get("scenario"),
+            "injected_action": gt.get("injected_action"),
+            "phases": phases,
+            "answers": answers,
+            "probes": [{"t": p.get("time", "")[11:19], "loss": p.get("loss_pct", 0),
+                        "rtt": p.get("avg_rtt_ms", 0)} for p in probes],
+        })
+    grounding = []
+    gcsv = runs_dir / "grounding_report.csv"
+    if gcsv.exists():
+        import csv
+        with open(gcsv, newline="", encoding="utf-8") as fh:
+            grounding = list(csv.DictReader(fh))
+    telemetry = []
+    tcsv = runs_dir / "telemetry.csv"
+    if tcsv.exists():
+        import csv
+        with open(tcsv, newline="", encoding="utf-8") as fh:
+            telemetry = list(csv.DictReader(fh))
+    topo_run = runs_dir / "link_failure_r01"
+    topology = None
+    if (topo_run / "raw" / "rest_baseline.json").exists():
+        facts = Facts(topo_run)
+        topology = {"switches": facts.switches,
+                    "links": ["-".join(l) for l in sorted(facts.links_baseline)],
+                    "wiring": {"%s-eth%d" % (sw, p): nb for (sw, p), nb in sorted(facts.wiring.items())},
+                    "hosts": len(facts.hosts_baseline)}
+    state = {"runs": runs, "grounding": grounding, "topology": topology,
+             "telemetry": telemetry,
+             "generated": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    if live_file and Path(live_file).exists():
+        state["live"] = [json.loads(l) for l in Path(live_file).read_text().splitlines() if l.strip()]
+    return state
+
+
+# ---------------------------------------------------------------- serve
+
+def serve(runs_dir, port, live_file):
+    runs_dir = Path(runs_dir)
+    page = (HERE / "dashboard.html").read_text(encoding="utf-8")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, body, ctype):
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path in ("/", "/dashboard.html"):
+                self._send(page.encode(), "text/html; charset=utf-8")
+            elif self.path == "/state.json":
+                self._send(json.dumps(campaign_state(runs_dir, live_file)).encode(),
+                           "application/json")
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print("Console dashboard: http://127.0.0.1:%d (Ctrl+C to stop)" % port)
+    httpd.serve_forever()
+
+
+def render(runs_dir, out_path):
+    state = campaign_state(runs_dir)
+    page = (HERE / "dashboard.html").read_text(encoding="utf-8")
+    baked = page.replace("/*__STATE__*/", "window.STATE = " + json.dumps(state) + ";")
+    Path(out_path).write_text(baked, encoding="utf-8")
+    print("Wrote self-contained dashboard to %s (%d runs)" % (out_path, len(state["runs"])))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Live incident console")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    pr = sub.add_parser("replay", help="replay one recorded run through the detector")
+    pr.add_argument("run_dir")
+    pr.add_argument("--speed", type=float, default=10.0, help="evidence seconds per real second")
+    pr.add_argument("--explain", choices=["rules", "mistral", "none"], default="rules")
+    pr.add_argument("--out", default=None)
+    pr.add_argument("--ollama", default=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"))
+    ps = sub.add_parser("serve", help="serve the dashboard")
+    ps.add_argument("--runs", default="runs")
+    ps.add_argument("--port", type=int, default=8000)
+    ps.add_argument("--live", default=None, help="NDJSON file with replay events")
+    pe = sub.add_parser("render", help="bake a self-contained dashboard.html")
+    pe.add_argument("--runs", default="runs")
+    pe.add_argument("--out", default="dashboard.html")
+    args = ap.parse_args()
+    if args.cmd == "replay":
+        evs = replay(args.run_dir, args.speed, args.explain, args.out, args.ollama)
+        alarms = [e for e in evs if e["alarm"]]
+        print("Replayed %s: %d phases, %d alarm(s): %s" %
+              (args.run_dir, len(evs), len(alarms),
+               ", ".join("%s@%s" % (e["category"], e["phase"]) for e in alarms) or "none"))
+        print("Events written to %s" % (args.out or (Path(args.run_dir) / "live_events.ndjson")))
+    elif args.cmd == "serve":
+        serve(args.runs, args.port, args.live)
+    elif args.cmd == "render":
+        render(args.runs, args.out)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
