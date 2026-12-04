@@ -129,6 +129,7 @@
       <button id="btn-analyze" class="tbtn">Analyze</button>
     </div>
     <textarea id="userlogs" class="mono" spellcheck="false" placeholder="paste logs here, or pick a sample above..."></textarea>
+    <div id="userstatus" class="mono" style="font-size:12px;color:var(--muted);margin:6px 0;min-height:16px"></div>
     <div id="userresults"></div>
   </div>
   <div class="grid">
@@ -526,9 +527,13 @@
     }
     return h;
   }
+  var lastUserCount = null;
   function renderUserAnalyses(s){
     var box = document.getElementById('userresults');
     var list = (s && s.user_analyses) || [];
+    if(!list.length) return;
+    var grew = lastUserCount !== null && list.length > lastUserCount;
+    lastUserCount = list.length;
     box.innerHTML = list.slice(-5).reverse().map(function(a){
       var c = a.changes || {};
       var det = (c.absent_links && c.absent_links.length ? 'absent links '+c.absent_links.join(', ')+' ' : '') +
@@ -543,6 +548,7 @@
         (a.explain_llm ? '<div class="row"><span class="lbl">live LLM explanation [mistral]:</span></div>'+explHtml(a.explain_llm) : '')+
         '</div>';
     }).join('');
+    if(grew) document.getElementById('usercard').scrollIntoView({block:'start'});
   }
   function loadLogs(runId){
     if(!runId) return;
@@ -567,14 +573,21 @@
   document.getElementById('btn-analyze').onclick = function(){
     var text = document.getElementById('userlogs').value;
     var explain = document.getElementById('userexplain').value;
-    var box = document.getElementById('userresults');
-    if(!text.trim()){ box.innerHTML = '<div class="mono" style="color:var(--bad)">paste some logs or pick a sample first</div>'; return; }
-    box.innerHTML = '<div class="mono" style="color:var(--muted)">analyzing'+(explain==='mistral'?' with Mistral 7B live (about 10-30s on Apple Metal)...':'...')+'</div>' + box.innerHTML;
+    var st = document.getElementById('userstatus');
+    if(!text.trim()){ st.style.color = 'var(--bad)'; st.textContent = 'paste some logs or pick a sample first'; return; }
+    st.style.color = 'var(--muted)';
+    st.textContent = 'analyzing' + (explain==='mistral' ? ' with Mistral 7B live (about 10-30s on Apple Metal)...' : '...');
     fetch('/api/analyze', {method:'POST', headers:{'Content-Type':'application/json'},
                            body: JSON.stringify({text: text, explain: explain})})
       .then(function(r){ return r.json(); })
-      .then(function(a){ if(a.error){ box.innerHTML = '<div class="mono" style="color:var(--bad)">'+esc(a.error)+'</div>' + box.innerHTML; } })
-      .catch(function(){ box.innerHTML = '<div class="mono" style="color:var(--bad)">analyze API unavailable (open the served dashboard, not a baked file)</div>'; });
+      .then(function(a){
+        if(a.error){ st.style.color = 'var(--bad)'; st.textContent = String(a.error); }
+        else { st.style.color = 'var(--accent)'; st.textContent = 'done: newest result card is on top, right below this line'; }
+      })
+      .catch(function(){
+        st.style.color = 'var(--bad)';
+        st.textContent = 'analyze API unavailable: the livedemo server on port 8000 is not running or is outdated (git pull, then restart livedemo)';
+      });
   };
   function fill(s){
     kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s); testPanel(s); renderUserAnalyses(s);
