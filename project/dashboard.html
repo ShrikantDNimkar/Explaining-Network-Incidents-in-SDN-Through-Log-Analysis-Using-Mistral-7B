@@ -118,17 +118,26 @@
     <div id="testlog" class="mono"></div>
   </div>
   <div class="card" id="usercard">
-    <h2>Analyze your own logs</h2>
-    <div class="legend">Paste raw controller (Karaf/ONOS) log lines, ping output, or a full incident_record.json. The evidence-only detector runs on the paste, optionally with a live Mistral 7B explanation. Samples below are real excerpts from the recorded campaign.</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center">
-      <button class="tbtn ghost" data-sample="link">Sample: link down (s2-eth3)</button>
-      <button class="tbtn ghost" data-sample="switch">Sample: switch s2 disconnected</button>
-      <button class="tbtn ghost" data-sample="cong">Sample: congestion (40% loss)</button>
-      <button class="tbtn ghost" id="btn-clear">Clear</button>
-      <select id="userexplain" style="width:auto"><option value="rules">explain: rules</option><option value="mistral">explain: mistral (live LLM)</option></select>
-      <button id="btn-analyze" class="tbtn">Analyze</button>
+    <h2>SDN Security Live Analyzer &amp; Large-Log Triage <span id="jobbadge" class="chip">idle</span></h2>
+    <div class="legend">Upload multi-MB Karaf/ONOS/OVS log files (up to 15 MB), paste raw logs, or generate a live SDN security attack scenario. Watch all 6 stages execute in real time: Ingest &rarr; Prompt-Injection Guard &rarr; Large-Log Triage &rarr; Security Detector &rarr; Live Mistral-7B (M1) &rarr; Grounding &amp; Safe Mitigation Gate.</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center">
+      <button class="tbtn" data-attack="packet_in_flood_injection" data-lines="4000">Attack: Packet-In Flood + Prompt Injection (4K lines)</button>
+      <button class="tbtn ghost" data-attack="flow_table_exhaustion" data-lines="3000">Attack: OVS TCAM Exhaustion (3K lines)</button>
+      <button class="tbtn ghost" data-attack="rogue_drop_rule" data-lines="500">Attack: Rogue Drop Rule</button>
+      <button class="tbtn ghost" data-attack="topology_poisoning" data-lines="600">Attack: LLDP Topology Poisoning</button>
     </div>
-    <textarea id="userlogs" class="mono" spellcheck="false" placeholder="paste logs here, or pick a sample above..."></textarea>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;align-items:center">
+      <button class="tbtn ghost" data-sample="link">Fault: link down (s2-eth3)</button>
+      <button class="tbtn ghost" data-sample="switch">Fault: switch s2 disconnected</button>
+      <button class="tbtn ghost" data-sample="cong">Fault: congestion (40% loss)</button>
+      <label class="tbtn ghost" style="cursor:pointer;display:inline-block">Upload .log/.txt/.json<input id="logfileinput" type="file" accept=".log,.txt,.json,.out" style="display:none"></label>
+      <button class="tbtn ghost" id="btn-clear">Clear</button>
+      <select id="userexplain" style="width:auto"><option value="mistral" selected>explain: mistral (live M1 LLM)</option><option value="rules">explain: rules (instant)</option></select>
+      <button id="btn-analyze" class="tbtn">Run 6-Stage Analysis</button>
+    </div>
+    <div id="dropzone" style="border:1px dashed var(--hair);border-radius:6px;padding:6px 10px;margin:6px 0;font-size:12px;color:var(--muted)" class="mono">Drop a large SDN log file here (up to 15 MB) or use the buttons above &middot; loaded: <strong id="loadedmeta">none</strong></div>
+    <textarea id="userlogs" class="mono" spellcheck="false" placeholder="paste logs here, drop a large .log file above, or click an SDN Attack / Fault preset..."></textarea>
+    <div id="stagebar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px;margin:8px 0"></div>
     <div id="userstatus" class="mono" style="font-size:12px;color:var(--muted);margin:6px 0;min-height:16px"></div>
     <div id="userresults"></div>
   </div>
@@ -531,6 +540,44 @@
     return h;
   }
   var lastUserCount = null;
+  function renderAnalysisJob(s){
+    var job = (s && s.analysis_job) || {status:'idle', stages:[]};
+    var badge = document.getElementById('jobbadge');
+    var bar = document.getElementById('stagebar');
+    if(!badge || !bar) return;
+    var elapsed = job.started_at ? ((job.finished_at || (Date.now()/1000)) - job.started_at).toFixed(1) + 's' : '';
+    badge.textContent = job.status + (elapsed ? ' · ' + elapsed : '');
+    badge.style.color = job.status==='running' ? '#f59e0b' : (job.status==='error' ? 'var(--bad)' : 'var(--accent)');
+    var names = [
+      [1,'1. Ingest Telemetry'],
+      [2,'2. Prompt-Injection Guard'],
+      [3,'3. Large-Log Triage'],
+      [4,'4. Security Detector'],
+      [5,'5. Live Mistral-7B'],
+      [6,'6. Grounding & Allowlist']
+    ];
+    var byId = {};
+    (job.stages || []).forEach(function(st){ byId[st.stage] = st; });
+    if(job.status==='idle' && !(job.stages||[]).length){ bar.innerHTML = ''; return; }
+    bar.innerHTML = names.map(function(pair){
+      var st = byId[pair[0]] || {status:'pending', detail:'waiting'};
+      var col = st.status==='done' ? 'var(--accent)' : (st.status==='alert' ? '#ef4444' : (st.status==='running' ? '#f59e0b' : (st.status==='error' ? 'var(--bad)' : 'var(--muted)')));
+      return '<div style="border:1px solid '+col+';border-radius:6px;padding:6px 8px;background:var(--surface);font-size:11px" class="mono">' +
+        '<div style="font-weight:700;color:'+col+'">'+esc(pair[1])+' ['+esc(st.status)+']</div>' +
+        '<div style="color:var(--muted);margin-top:2px;word-break:break-word">'+esc(st.detail||'')+'</div></div>';
+    }).join('');
+    var ust = document.getElementById('userstatus');
+    if(ust && job.status==='running'){
+      ust.style.color = '#f59e0b';
+      ust.textContent = 'Running 6-stage pipeline ('+esc(job.filename||'logs')+', '+esc(job.explain)+') · elapsed '+elapsed;
+    } else if(ust && job.status==='done' && job.last_total_s!=null){
+      ust.style.color = 'var(--accent)';
+      ust.textContent = 'Completed in '+job.last_total_s+'s · verdict: '+job.last_category+' · newest card is directly below';
+    } else if(ust && job.status==='error'){
+      ust.style.color = 'var(--bad)';
+      ust.textContent = 'Pipeline error: ' + (job.error || 'unknown');
+    }
+  }
   function renderUserAnalyses(s){
     var box = document.getElementById('userresults');
     var list = (s && s.user_analyses) || [];
@@ -539,16 +586,57 @@
     lastUserCount = list.length;
     box.innerHTML = list.slice(-5).reverse().map(function(a){
       var c = a.changes || {};
-      var det = (c.absent_links && c.absent_links.length ? 'absent links '+c.absent_links.join(', ')+' ' : '') +
-                (c.unavailable_devices && c.unavailable_devices.length ? 'devices down '+c.unavailable_devices.join(', ')+' ' : '') +
-                (c.loss_pct!=null ? 'loss '+c.loss_pct+'% rtt '+c.avg_rtt_ms+'ms' : (a.category==='none' ? 'no topology/probe change' : ''));
-      var none = a.category==='none';
+      var tr = a.triage || null;
+      var sg = a.security_guard || null;
+      var gl = a.grounding_live || null;
+      var llm = a.explain_llm || null;
+      var none = a.category==='none' || a.category==='no_incident';
+      var sev = a.severity || (none ? 'INFO' : 'MEDIUM');
+      var kind = a.attack_or_fault_type === 'security_attack' ? 'SECURITY ATTACK' : (none ? 'NORMAL' : 'OPERATIONAL FAULT');
+      var injBanner = (sg && sg.injection_detected)
+        ? '<div style="margin:6px 0;padding:8px 10px;border:1px solid #ef4444;border-radius:6px;background:rgba(239,68,68,0.12);font-size:12px" class="mono">' +
+          '<strong style="color:#ef4444">SECURITY GUARD ALERT: '+sg.alert_count+' indirect prompt-injection attempt(s) detected &amp; neutralized before LLM ingestion</strong><br>' +
+          esc((sg.alerts[0]||{}).excerpt || '') + ' (line ' + esc((sg.alerts[0]||{}).line || '?') + ')</div>'
+        : '';
+      var triageBar = tr
+        ? '<div class="row mono" style="font-size:12px"><span class="lbl">large-log triage:</span> '+
+          tr.raw_lines.toLocaleString()+' lines ('+(tr.raw_bytes/1024).toFixed(1)+' KB) &rarr; '+tr.triaged_lines+' high-signal lines (<strong>'+tr.reduction_pct+'% reduced</strong>, ~'+tr.estimated_tokens_saved.toLocaleString()+' tokens saved)</div>'
+        : '';
+      var llmHtml = '';
+      if(llm){
+        if(llm.error){
+          llmHtml = '<div class="row" style="color:var(--bad)"><span class="lbl">live Mistral-7B error:</span> '+esc(llm.error)+'</div>';
+        } else if(llm.parsed){
+          var lp = llm.parsed;
+          llmHtml = '<div style="margin:6px 0;padding:8px 10px;border:1px solid var(--hair);border-radius:6px;background:var(--bg)">' +
+            '<div class="mono" style="font-size:11px;color:var(--accent);margin-bottom:4px">LIVE MISTRAL-7B (M1 Metal) · '+esc(llm.elapsed_s)+'s · '+esc(llm.eval_count)+' tokens ('+esc(llm.tokens_per_s)+' tok/s) · category='+esc(lp.incident_category)+' · severity='+esc(lp.severity)+'</div>' +
+            '<div class="row"><span class="lbl">impact:</span> '+esc(lp.network_impact||'')+'</div>' +
+            '<div class="row"><span class="lbl">likely cause:</span> '+esc(lp.likely_cause||'')+'</div>' +
+            '<div class="row"><span class="lbl">uncertainty:</span> '+esc(lp.uncertainty||'')+'</div>' +
+            '</div>';
+        } else {
+          llmHtml = '<div class="row"><span class="lbl">live LLM explanation [mistral]:</span></div>'+explHtml(llm);
+        }
+      }
+      var groundHtml = '';
+      if(gl){
+        var gcol = gl.verdict==='GROUNDED' || gl.verdict==='DETERMINISTIC_GROUNDED' ? 'var(--accent)' : (gl.verdict==='PARTIAL_HALLUCINATION' ? '#ef4444' : '#f59e0b');
+        var mits = (gl.mitigations || []).map(function(m){
+          var mc = m.allowed ? 'var(--accent)' : '#ef4444';
+          var tag = m.allowed ? 'ALLOWLIST VERIFIED' : 'BLOCKED';
+          return '<div class="mono" style="font-size:11px;margin:3px 0"><span style="color:'+mc+';font-weight:700">['+tag+']</span> <code>'+esc(m.command)+'</code> <span style="color:var(--muted)">('+esc(m.reason)+')</span></div>';
+        }).join('');
+        groundHtml = '<div style="margin:6px 0;padding:8px 10px;border:1px solid '+gcol+';border-radius:6px;font-size:12px">' +
+          '<div class="mono"><strong style="color:'+gcol+'">GROUNDING &amp; SAFETY GATE: '+esc(gl.verdict)+'</strong> · score '+esc(gl.grounding_score_pct)+'% · schema '+(gl.schema_ok?'OK':'FAIL')+' · supported=['+esc((gl.supported_entities||[]).join(', '))+'] · hallucinations=['+esc((gl.unsupported_entities||[]).join(', ')||'none')+'] · verbatim quotes '+esc(gl.verbatim_quotes)+'/'+esc(gl.total_quotes)+'</div>' +
+          (mits ? '<div style="margin-top:6px"><span class="lbl">human-in-the-loop mitigations:</span>'+mits+'</div>' : '') +
+          '</div>';
+      }
       return '<div class="alarm-card" style="'+(none?'border-color:var(--hair);background:var(--surface)':'')+'">'+
-        '<h3 style="'+(none?'color:var(--accent)':'')+'">'+(none?'NO INCIDENT DETECTED':'ALARM: '+esc(a.category))+' · pasted logs @ '+esc(a.ts)+'</h3>'+
-        '<div class="row"><span class="lbl">detected:</span> '+esc(det)+'</div>'+
-        '<details><summary>'+(a.events||[]).length+' parsed log line(s)</summary><pre class="logpre">'+esc((a.events||[]).join('\n'))+'</pre></details>'+
-        '<div class="row"><span class="lbl">explanation ['+esc((a.explain||{}).source||'?')+']:</span></div>'+explHtml(a.explain)+
-        (a.explain_llm ? '<div class="row"><span class="lbl">live LLM explanation [mistral]:</span></div>'+explHtml(a.explain_llm) : '')+
+        '<h3 style="'+(none?'color:var(--accent)':'')+'">['+esc(sev)+' · '+esc(kind)+'] '+esc(a.category)+' · '+esc(a.source||'pasted')+' @ '+esc(a.ts)+(a.total_s!=null?' ('+a.total_s+'s)':'')+'</h3>'+
+        injBanner + triageBar +
+        '<details><summary>'+(a.events||[]).length+' triaged high-signal event line(s)</summary><pre class="logpre">'+esc((a.events||[]).join('\n'))+'</pre></details>'+
+        '<div class="row"><span class="lbl">deterministic detector:</span> '+esc((a.explain||{}).likely_cause||'')+'</div>'+
+        llmHtml + groundHtml +
         '</div>';
     }).join('');
     if(grew) document.getElementById('usercard').scrollIntoView({block:'start'});
@@ -572,30 +660,99 @@
   Array.prototype.forEach.call(document.querySelectorAll('button[data-sample]'), function(b){
     b.onclick = function(){ document.getElementById('userlogs').value = SAMPLES[b.getAttribute('data-sample')]; };
   });
-  document.getElementById('btn-clear').onclick = function(){ document.getElementById('userlogs').value = ''; };
+  var fullLogPayload = null;
+  var fullLogFilename = null;
+  function setLoadedLog(text, filename){
+    fullLogPayload = text;
+    fullLogFilename = filename || 'pasted_logs';
+    var lines = text ? text.split(/\r?\n/).length : 0;
+    var kb = (new Blob([text || '']).size / 1024).toFixed(1);
+    var meta = document.getElementById('loadedmeta');
+    if(meta) meta.textContent = fullLogFilename + ' (' + lines.toLocaleString() + ' lines, ' + kb + ' KB)';
+    var ta = document.getElementById('userlogs');
+    if(text.length > 25000){
+      ta.value = text.slice(0, 12000) + '\n\n... [PREVIEW TRUNCATED IN TEXTAREA — FULL ' + lines.toLocaleString() + ' LINES (' + kb + ' KB) LOADED IN MEMORY FOR 6-STAGE ANALYSIS] ...\n\n' + text.slice(-4000);
+    } else {
+      ta.value = text;
+    }
+  }
+  document.getElementById('userlogs').oninput = function(){
+    fullLogPayload = null;
+    fullLogFilename = 'pasted_logs';
+    var meta = document.getElementById('loadedmeta');
+    if(meta) meta.textContent = 'manual paste (' + this.value.length.toLocaleString() + ' chars)';
+  };
+  Array.prototype.forEach.call(document.querySelectorAll('button[data-attack]'), function(b){
+    b.onclick = function(){
+      var sc = b.getAttribute('data-attack');
+      var ln = b.getAttribute('data-lines') || '4000';
+      var st = document.getElementById('userstatus');
+      st.style.color = 'var(--muted)';
+      st.textContent = 'Generating ' + ln + '-line ' + sc + ' telemetry log...';
+      fetch('/api/demo_log?scenario=' + encodeURIComponent(sc) + '&lines=' + encodeURIComponent(ln))
+        .then(function(r){ return r.json(); })
+        .then(function(d){
+          setLoadedLog(d.text, d.filename);
+          st.style.color = 'var(--accent)';
+          st.textContent = 'Loaded ' + d.filename + ' (' + d.lines.toLocaleString() + ' lines, ' + (d.bytes/1024).toFixed(1) + ' KB). Click "Run 6-Stage Analysis".';
+        })
+        .catch(function(){ st.style.color = 'var(--bad)'; st.textContent = 'Could not reach /api/demo_log'; });
+    };
+  });
+  function handleUploadedFile(file){
+    if(!file) return;
+    if(file.size > 15 * 1024 * 1024){
+      document.getElementById('userstatus').style.color = 'var(--bad)';
+      document.getElementById('userstatus').textContent = 'File exceeds 15 MB limit.';
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function(){
+      setLoadedLog(String(reader.result || ''), file.name);
+      var st = document.getElementById('userstatus');
+      st.style.color = 'var(--accent)';
+      st.textContent = 'Loaded file ' + file.name + ' (' + (file.size/1024).toFixed(1) + ' KB). Ready to run 6-stage analysis.';
+    };
+    reader.readAsText(file);
+  }
+  var fi = document.getElementById('logfileinput');
+  if(fi) fi.onchange = function(){ handleUploadedFile(this.files && this.files[0]); };
+  var dz = document.getElementById('dropzone');
+  if(dz){
+    dz.ondragover = function(e){ e.preventDefault(); dz.style.borderColor = 'var(--accent)'; };
+    dz.ondragleave = function(){ dz.style.borderColor = 'var(--hair)'; };
+    dz.ondrop = function(e){
+      e.preventDefault(); dz.style.borderColor = 'var(--hair)';
+      if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) handleUploadedFile(e.dataTransfer.files[0]);
+    };
+  }
+  document.getElementById('btn-clear').onclick = function(){
+    fullLogPayload = null; fullLogFilename = null;
+    document.getElementById('userlogs').value = '';
+    var meta = document.getElementById('loadedmeta'); if(meta) meta.textContent = 'none';
+  };
   document.getElementById('btn-analyze').onclick = function(){
-    var text = document.getElementById('userlogs').value;
+    var text = fullLogPayload !== null ? fullLogPayload : document.getElementById('userlogs').value;
     var explain = document.getElementById('userexplain').value;
     var st = document.getElementById('userstatus');
-    if(!text.trim()){ st.style.color = 'var(--bad)'; st.textContent = 'paste some logs or pick a sample first'; return; }
-    st.style.color = 'var(--muted)';
-    st.textContent = 'analyzing' + (explain==='mistral' ? ' with Mistral 7B live (about 10-30s on Apple Metal)...' : '...');
+    if(!text.trim()){ st.style.color = 'var(--bad)'; st.textContent = 'paste logs, upload a file, or click an attack preset first'; return; }
+    st.style.color = '#f59e0b';
+    st.textContent = 'Launching 6-stage pipeline (' + explain + ')... watch stage progress above.';
     fetch('/api/analyze', {method:'POST', headers:{'Content-Type':'application/json'},
-                           body: JSON.stringify({text: text, explain: explain})})
+                           body: JSON.stringify({text: text, explain: explain, filename: fullLogFilename, async: true})})
       .then(function(r){ return r.json(); })
       .then(function(a){
         if(a.error){ st.style.color = 'var(--bad)'; st.textContent = String(a.error); }
-        else { st.style.color = 'var(--accent)'; st.textContent = 'done: newest result card is on top, right below this line'; }
       })
       .catch(function(){
         st.style.color = 'var(--bad)';
-        st.textContent = 'analyze API unavailable: the livedemo server on port 8000 is not running or is outdated (git pull, then restart livedemo)';
+        st.textContent = 'analyze API unavailable: restart the dashboard server on port 8000';
       });
   };
   function fill(s){
     var ck = document.getElementById('liveclock');
     if(ck) ck.textContent = new Date().toLocaleTimeString();
-    kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s); testPanel(s); renderUserAnalyses(s);
+    kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s); testPanel(s); renderUserAnalyses(s); renderAnalysisJob(s);
     var sel = document.getElementById('runsel');
     sel.innerHTML = s.runs.map(function(r,i){return '<option value="'+i+'">'+r.run_id+'</option>';}).join('');
     sel.value = current;
