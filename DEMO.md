@@ -14,7 +14,7 @@ is running, and expect minutes per call on CPU).
 cd ~/group11-git
 git checkout main && git pull                 # PR #1 is merged on main
 chmod +x group11                              # once, if the exec bit was lost
-cd project && python3 test_enhancements.py   # expect: Ran 18 tests ... OK
+cd project && python3 test_enhancements.py   # expect: Ran 26 tests ... OK
 ```
 
 If `./group11` says "Permission denied", use `bash group11 ...` instead.
@@ -29,9 +29,9 @@ If `./group11` says "Permission denied", use `bash group11 ...` instead.
 
 It runs four steps, printing each one:
 
-1. **Self-tests**: 18 unittest checks against the recorded runs (wiring map,
+1. **Self-tests**: 26 unittest checks (core campaign + SDN security guardrails) against the recorded runs (wiring map,
    quote matching, detector categories, telemetry, security audit). Ends with
-   `Ran 18 tests ... OK`.
+   `Ran 26 tests ... OK`.
 2. **Security audit gate**: `security_audit.py` lists the package findings
    (Docker socket mount, privileged container, published ports, default
    `onos:rocks`, Ollama on all interfaces) with fixes. Exit 1 is expected

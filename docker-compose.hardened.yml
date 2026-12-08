@@ -1,0 +1,66 @@
+name: group11-hardened
+
+services:
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: group11-sock-proxy
+    environment:
+      CONTAINERS: 1
+      LOGS: 1
+      POST: 0
+      EXEC: 0
+      AUTH: 0
+      SECRETS: 0
+      IMAGES: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - sdn-net
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  onos:
+    image: onosproject/onos:latest
+    platform: linux/amd64
+    container_name: onos
+    networks:
+      sdn-net:
+        ipv4_address: 10.0.0.10
+    ports:
+      - "127.0.0.1:8181:8181"
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  sdn-lab:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: group11/sdn-lab:latest
+    container_name: sdn-lab
+    privileged: true
+    environment:
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
+      ONOS_AUTH: ${ONOS_AUTH:?Set ONOS_AUTH=user:strongpassword before launch}
+      OLLAMA_URL: http://127.0.0.1:11434
+    volumes:
+      - ./project:/home/mininet/group11_sdn_mistral_project
+      - /lib/modules:/lib/modules:ro
+    networks:
+      sdn-net:
+        ipv4_address: 10.0.0.20
+    ports:
+      - "127.0.0.1:2222:2222"
+    depends_on:
+      - docker-socket-proxy
+      - onos
+    restart: unless-stopped
+
+networks:
+  sdn-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.0.0.0/24

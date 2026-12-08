@@ -560,43 +560,34 @@ def parse_user_logs(text, facts=None):
     return out
 
 
-def analyze_user_logs(text, runs_dir, ollama_url=None, explain="rules"):
-    """Run the evidence-only detector (and optionally the LLM) on pasted logs."""
+import sdn_security_analyzer as sec_analyzer
+
+
+def analyze_user_logs(text, runs_dir, ollama_url=None, explain="rules", filename=None, on_stage=None):
+    """Run the 6-stage SDN security + fault analyzer (rules or live Mistral-7B) on pasted/uploaded logs."""
     facts = _facts_for(runs_dir)
-    parsed = parse_user_logs(text, facts)
-    changes = {"absent_links": parsed["absent_links"],
-               "unavailable_devices": parsed["unavailable_devices"],
-               "missing_hosts": 0}
-    if changes["unavailable_devices"]:
-        cat = "switch_failure"
-    elif changes["absent_links"]:
-        cat = "link_failure"
-    elif parsed["loss_pct"] is not None and (parsed["loss_pct"] >= 5.0 or (parsed["avg_rtt_ms"] or 0.0) >= 50.0):
-        cat = "congestion"
-        changes["loss_pct"] = parsed["loss_pct"]
-        changes["avg_rtt_ms"] = parsed["avg_rtt_ms"]
-    else:
-        cat = "none"
-    changes["category"] = cat
-    result = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "source": "user_paste",
-              "category": cat, "changes": changes,
-              "events": parsed["events"][:50],
-              "explain": rules_explain(changes)}
-    result["explain"]["source"] = "rules"
-    if explain == "mistral" and ollama_url:
-        record = parsed.get("record") or {
-            "run_id": "user_paste",
-            "karaf_events": [{"timestamp": "", "message": e} for e in parsed["events"]],
-            "controller_state_by_phase": {},
-            "ovs_flow_summary": {},
-            "connectivity": {"loss_pct": parsed["loss_pct"], "avg_rtt_ms": parsed["avg_rtt_ms"]},
-            "raw_log_excerpt": text[:2000],
-        }
-        t0 = time.monotonic()
-        llm = mistral_explain_record(record, ollama_url)
-        llm["llm_s"] = round(time.monotonic() - t0, 1)
-        llm["source"] = "mistral"
-        result["explain_llm"] = llm
+    result = sec_analyzer.run_security_pipeline(
+        text,
+        ollama_url=ollama_url,
+        explain=explain,
+        facts=facts,
+        filename=filename,
+        on_stage=on_stage,
+    )
+    if result.get("category") == "no_incident":
+        parsed = parse_user_logs(text, facts)
+        if parsed["unavailable_devices"] or parsed["absent_links"]:
+            changes = {
+                "absent_links": parsed["absent_links"],
+                "unavailable_devices": parsed["unavailable_devices"],
+                "missing_hosts": 0,
+            }
+            cat = "switch_failure" if changes["unavailable_devices"] else "link_failure"
+            changes["category"] = cat
+            result["category"] = cat
+            result["changes"].update(changes)
+            result["explain"] = rules_explain(changes)
+            result["explain"]["source"] = "rules"
     store = Path(runs_dir) / "user_analyses.ndjson"
     with open(store, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(result) + "\n")
@@ -616,6 +607,8 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url
     ollama_url = ollama_url or os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
     if live_file:
         base_state["live_run"] = Path(live_file).resolve().parent.name
+    analysis_lock = threading.Lock()
+    analysis_job = {"status": "idle", "started_at": None, "finished_at": None, "filename": None, "explain": None, "stages": [], "error": None}
 
     def start_test(mode):
         with TEST_LOCK:
@@ -655,9 +648,14 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url
                 self._send(json.dumps({"started": started, "mode": mode}).encode(),
                            "application/json")
             elif self.path == "/api/analyze":
-                n = min(int(self.headers.get("Content-Length") or 0), 300000)
+                raw_len = int(self.headers.get("Content-Length") or 0)
+                max_bytes = 15 * 1024 * 1024
+                if raw_len > max_bytes:
+                    self._send(json.dumps({"error": "log payload exceeds 15 MB limit"}).encode(),
+                               "application/json")
+                    return
                 try:
-                    body = json.loads(self.rfile.read(n) or b"{}")
+                    body = json.loads(self.rfile.read(raw_len) or b"{}")
                 except Exception:
                     body = {}
                 text = body.get("text") or ""
@@ -668,8 +666,57 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url
                 explain = body.get("explain", "rules")
                 if explain not in ("rules", "mistral"):
                     explain = "rules"
-                result = analyze_user_logs(text[:200000], runs_dir, ollama_url, explain)
-                self._send(json.dumps(result).encode(), "application/json")
+                filename = body.get("filename") or None
+                is_async = bool(body.get("async", False))
+
+                def record_stage(ev):
+                    with analysis_lock:
+                        stages = [s for s in analysis_job["stages"] if s["stage"] != ev["stage"]]
+                        stages.append(ev)
+                        stages.sort(key=lambda x: x["stage"])
+                        analysis_job["stages"] = stages
+
+                def run_job():
+                    try:
+                        res = analyze_user_logs(
+                            text, runs_dir, ollama_url, explain,
+                            filename=filename, on_stage=record_stage
+                        )
+                        with analysis_lock:
+                            analysis_job["status"] = "done"
+                            analysis_job["finished_at"] = round(time.time(), 3)
+                            analysis_job["last_category"] = res.get("category")
+                            analysis_job["last_total_s"] = res.get("total_s")
+                        return res
+                    except Exception as exc:
+                        with analysis_lock:
+                            analysis_job["status"] = "error"
+                            analysis_job["finished_at"] = round(time.time(), 3)
+                            analysis_job["error"] = str(exc)
+                        return {"error": str(exc)}
+
+                with analysis_lock:
+                    if is_async and analysis_job["status"] == "running":
+                        self._send(json.dumps({"error": "an analysis job is already running"}).encode(),
+                                   "application/json")
+                        return
+                    analysis_job.update({
+                        "status": "running",
+                        "started_at": round(time.time(), 3),
+                        "finished_at": None,
+                        "filename": filename or "pasted_logs",
+                        "explain": explain,
+                        "stages": [],
+                        "error": None,
+                    })
+
+                if is_async:
+                    threading.Thread(target=run_job, daemon=True).start()
+                    self._send(json.dumps({"started": True, "explain": explain, "filename": filename}).encode(),
+                               "application/json")
+                else:
+                    result = run_job()
+                    self._send(json.dumps(result).encode(), "application/json")
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -681,6 +728,21 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url
                 q = parse_qs(urlparse(self.path).query)
                 payload = logs_payload(runs_dir, (q.get("run") or [""])[0])
                 self._send(json.dumps(payload).encode(), "application/json")
+            elif self.path.startswith("/api/demo_log"):
+                q = parse_qs(urlparse(self.path).query)
+                scenario = (q.get("scenario") or ["packet_in_flood_injection"])[0]
+                try:
+                    lines = max(50, min(int((q.get("lines") or ["4000"])[0]), 25000))
+                except Exception:
+                    lines = 4000
+                text_out = sec_analyzer.generate_demo_log(scenario, scale_lines=lines)
+                self._send(json.dumps({
+                    "scenario": scenario,
+                    "lines": len(text_out.splitlines()),
+                    "bytes": len(text_out.encode("utf-8")),
+                    "filename": f"{scenario}_{lines}lines.log",
+                    "text": text_out,
+                }).encode(), "application/json")
             elif self.path.startswith("/reports/"):
                 rel = urlparse(self.path).path[len("/reports/"):]
                 base = (HERE.parent / "reports").resolve()
@@ -724,6 +786,8 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url
                     state["user_analyses"] = entries
                 else:
                     state.pop("user_analyses", None)
+                with analysis_lock:
+                    state["analysis_job"] = dict(analysis_job)
                 self._send(json.dumps(state).encode(), "application/json")
             else:
                 self.send_response(404)
