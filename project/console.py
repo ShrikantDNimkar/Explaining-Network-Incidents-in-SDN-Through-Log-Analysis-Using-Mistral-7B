@@ -618,6 +618,108 @@ def reset_dashboard_state(runs_dir, live_file=None, log_file=None):
     return removed
 
 
+def _host_ram_total_mb():
+    "Return total host RAM in MB (macOS sysctl or Linux /proc/meminfo)."
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2).strip()
+            return round(int(out) / (1024 * 1024), 1)
+        if os.path.exists("/proc/meminfo"):
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                if line.startswith("MemTotal:"):
+                    return round(int(line.split()[1]) / 1024.0, 1)
+    except Exception:
+        pass
+    return None
+
+
+def sample_local_compute(ollama_url=None):
+    "Collect real-time local Ollama PIDs, CPU%, RAM (MB), and /api/ps GPU offload."
+    import platform
+    url = (ollama_url or os.environ.get("OLLAMA_URL") or "http://127.0.0.1:11434").strip().rstrip("/")
+    if url and not url.startswith(("http://", "https://")):
+        url = "http://" + url
+    procs = []
+    try:
+        out = subprocess.check_output(
+            ["ps", "-axo", "pid=,pcpu=,pmem=,rss=,comm="],
+            text=True, stderr=subprocess.DEVNULL, timeout=2,
+        )
+        for line in out.splitlines():
+            s = line.strip()
+            if not s or "ollama" not in s.lower():
+                continue
+            parts = s.split(None, 4)
+            if len(parts) < 5:
+                continue
+            try:
+                pid = int(parts[0])
+                pcpu = float(parts[1])
+                pmem = float(parts[2])
+                rss_mb = round(float(parts[3]) / 1024.0, 1)
+                comm = parts[4].strip()
+                if "python" in comm.lower() or "awk" in comm.lower():
+                    continue
+                procs.append({
+                    "pid": pid, "cpu_pct": round(pcpu, 1),
+                    "mem_pct": round(pmem, 1), "rss_mb": rss_mb, "comm": comm,
+                })
+            except ValueError:
+                continue
+    except Exception:
+        pass
+
+    models = []
+    ollama_reachable = False
+    try:
+        req = urllib.request.Request(url + "/api/ps")
+        with urllib.request.urlopen(req, timeout=0.8) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            ollama_reachable = True
+            for m in data.get("models") or []:
+                sz = int(m.get("size") or 0)
+                vram = int(m.get("size_vram") or 0)
+                det = m.get("details") or {}
+                models.append({
+                    "name": m.get("name") or m.get("model") or "unknown",
+                    "size_mb": round(sz / (1024 * 1024), 1) if sz else 0.0,
+                    "vram_mb": round(vram / (1024 * 1024), 1) if vram else 0.0,
+                    "gpu_pct": round(100.0 * vram / sz, 1) if sz else 0.0,
+                    "params": det.get("parameter_size") or "",
+                    "quant": det.get("quantization_level") or "",
+                    "processor": ("Apple Metal / GPU" if sys.platform == "darwin" else "GPU") if vram > 0 else "CPU",
+                })
+    except Exception:
+        pass
+
+    try:
+        load1 = round(os.getloadavg()[0], 2)
+    except Exception:
+        load1 = None
+
+    total_cpu = round(sum(p["cpu_pct"] for p in procs), 1)
+    total_rss = round(sum(p["rss_mb"] for p in procs), 1)
+    vram_total = round(sum(m["vram_mb"] for m in models), 1)
+    eff_mem_mb = round(max(total_rss, vram_total), 1)
+
+    return {
+        "ts": time.strftime("%H:%M:%S"),
+        "arch": platform.machine(),
+        "os": "macOS" if sys.platform == "darwin" else platform.system(),
+        "cpu_cores": os.cpu_count() or 1,
+        "load_1m": load1,
+        "host_ram_mb": _host_ram_total_mb(),
+        "endpoint": url,
+        "ollama_reachable": ollama_reachable,
+        "ollama_cpu_pct": total_cpu,
+        "ollama_rss_mb": total_rss,
+        "ollama_vram_mb": vram_total,
+        "effective_mem_mb": eff_mem_mb,
+        "procs": sorted(procs, key=lambda x: (-x["rss_mb"], x["pid"])),
+        "models": models,
+    }
+
+
 # ---------------------------------------------------------------- serve
 
 def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url=None):
@@ -633,6 +735,34 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url
         base_state["live_run"] = Path(live_file).resolve().parent.name
     analysis_lock = threading.Lock()
     analysis_job = {"status": "idle", "started_at": None, "finished_at": None, "filename": None, "explain": None, "stages": [], "error": None}
+    compute_lock = threading.Lock()
+    compute_state = {"current": sample_local_compute(ollama_url), "history": []}
+
+    def _compute_sampler_loop():
+        while True:
+            try:
+                snap = sample_local_compute(ollama_url)
+                with analysis_lock:
+                    job_running = (analysis_job.get("status") == "running")
+                snap["inferring"] = bool(job_running or snap["ollama_cpu_pct"] >= 18.0)
+                pt = {
+                    "ts": snap["ts"],
+                    "cpu": snap["ollama_cpu_pct"],
+                    "mem": snap["effective_mem_mb"],
+                    "load": snap["load_1m"] or 0.0,
+                    "inf": 1 if snap["inferring"] else 0,
+                }
+                with compute_lock:
+                    compute_state["current"] = snap
+                    hist = compute_state["history"]
+                    hist.append(pt)
+                    if len(hist) > 45:
+                        del hist[:-45]
+            except Exception:
+                pass
+            time.sleep(1.0)
+
+    threading.Thread(target=_compute_sampler_loop, daemon=True).start()
 
     def start_test(mode):
         with TEST_LOCK:
@@ -848,6 +978,13 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url
                     state.pop("user_analyses", None)
                 with analysis_lock:
                     state["analysis_job"] = dict(analysis_job)
+                with compute_lock:
+                    cur_c = dict(compute_state["current"])
+                    cur_c["inferring"] = bool(state["analysis_job"].get("status") == "running" or cur_c.get("ollama_cpu_pct", 0) >= 18.0)
+                    state["live_compute"] = {
+                        "current": cur_c,
+                        "history": list(compute_state["history"]),
+                    }
                 self._send(json.dumps(state).encode(), "application/json")
             else:
                 self.send_response(404)

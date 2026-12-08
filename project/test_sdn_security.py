@@ -97,6 +97,15 @@ class TestSDNSecurityAnalyzer(unittest.TestCase):
             self.assertFalse((rdir / "user_analyses.ndjson").exists())
             self.assertTrue(gt.exists())
 
+    def test_live_compute_snapshot_structure(self):
+        import console
+        snap = console.sample_local_compute("http://127.0.0.1:1")
+        for key in ("ts", "arch", "cpu_cores", "endpoint", "ollama_cpu_pct", "ollama_rss_mb", "procs", "models"):
+            self.assertIn(key, snap)
+        self.assertIsInstance(snap["procs"], list)
+        self.assertIsInstance(snap["models"], list)
+        self.assertGreaterEqual(snap["cpu_cores"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

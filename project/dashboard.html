@@ -117,6 +117,20 @@
     <div id="testsummary" class="mono" style="font-size:12px;margin-top:6px;color:var(--muted)"></div>
     <div id="testlog" class="mono"></div>
   </div>
+  <div class="card" id="computecard">
+    <h2>Local Mistral-7B Compute &amp; Resource Monitor (Real-Time) <span id="computebadge" class="chip">checking...</span> <span class="legend" style="margin-left:8px" id="computeenv"></span></h2>
+    <div id="computekpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:8px 0"></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start;margin-top:6px">
+      <div>
+        <div class="legend" style="margin-bottom:4px">Live Ollama CPU % &amp; Inference Activity (last 45 s · amber = active Mistral inference)</div>
+        <svg id="computesvg" viewBox="0 0 420 96" width="100%" style="background:var(--surface);border:1px solid var(--hair);border-radius:6px"></svg>
+      </div>
+      <div>
+        <div class="legend" style="margin-bottom:4px">Active Local Processes (PID · CPU% · RAM) &amp; Loaded Model</div>
+        <div id="computeprocs" class="mono" style="font-size:11.5px"></div>
+      </div>
+    </div>
+  </div>
   <div class="card" id="usercard">
     <h2>SDN Security Live Analyzer &amp; Large-Log Triage <span id="jobbadge" class="chip">idle</span></h2>
     <div class="legend">Upload multi-MB Karaf/ONOS/OVS log files (up to 15 MB), paste raw logs, or generate a live SDN security attack scenario. Watch all 6 stages execute in real time: Ingest &rarr; Prompt-Injection Guard &rarr; Large-Log Triage &rarr; Security Detector &rarr; Live Mistral-7B (M1) &rarr; Grounding &amp; Safe Mitigation Gate.</div>
@@ -780,10 +794,115 @@
         st.textContent = 'analyze API unavailable: restart the dashboard server on port 8000';
       });
   };
+  function renderLiveCompute(s){
+    var lc = s && s.live_compute;
+    if(!lc || !lc.current) return;
+    var c = lc.current;
+    var hist = lc.history || [];
+    var badge = document.getElementById('computebadge');
+    var env = document.getElementById('computeenv');
+    var kbox = document.getElementById('computekpis');
+    var pbox = document.getElementById('computeprocs');
+    var svg = document.getElementById('computesvg');
+    if(!badge || !kbox || !pbox || !svg) return;
+
+    var m0 = (c.models && c.models[0]) || null;
+    var procs = c.procs || [];
+    var pidsText = procs.length ? procs.map(function(p){ return p.pid; }).join(', ') : 'none';
+
+    if(c.inferring){
+      badge.textContent = 'INFERRING LIVE (' + (m0 ? m0.processor : 'LOCAL') + ')';
+      badge.className = 'chip alarm';
+      badge.style.color = '#f59e0b';
+    } else if(m0){
+      badge.textContent = 'MODEL LOADED · READY';
+      badge.className = 'chip ok';
+      badge.style.color = '';
+    } else if(c.ollama_reachable || procs.length){
+      badge.textContent = 'OLLAMA ONLINE · IDLE';
+      badge.className = 'chip ok';
+      badge.style.color = '';
+    } else {
+      badge.textContent = 'OLLAMA OFFLINE';
+      badge.className = 'chip';
+      badge.style.color = 'var(--muted)';
+    }
+
+    if(env){
+      env.textContent = (c.os || '') + ' ' + (c.arch || '') + ' · ' + (c.cpu_cores || '?') + ' cores' +
+        (c.host_ram_mb ? ' · ' + (c.host_ram_mb/1024).toFixed(0) + ' GB RAM' : '') +
+        ' · local socket ' + (c.endpoint || '') + ' · sampled ' + (c.ts || '');
+    }
+
+    var gpuLabel = m0 ? (m0.gpu_pct + '% GPU (' + (m0.vram_mb/1024).toFixed(2) + ' GB)') : 'idle (0 GB)';
+    var memLabel = c.effective_mem_mb >= 1024
+      ? (c.effective_mem_mb/1024).toFixed(2) + ' GB'
+      : c.effective_mem_mb.toFixed(0) + ' MB';
+
+    var tiles = [
+      [pidsText, 'Ollama PID(s)'],
+      [c.ollama_cpu_pct.toFixed(1) + '%', 'Ollama CPU %'],
+      [memLabel, 'Local Model Memory'],
+      [gpuLabel, 'Accelerator Offload'],
+      [c.load_1m != null ? String(c.load_1m) : 'n/a', 'Host 1m Load Avg']
+    ];
+    kbox.innerHTML = tiles.map(function(t){
+      return '<div style="border:1px solid var(--hair);border-radius:6px;padding:7px 9px;background:var(--surface)">' +
+        '<div class="mono" style="font-size:14px;font-weight:700;color:var(--ink);word-break:break-all">'+esc(t[0])+'</div>' +
+        '<div style="font-size:11px;color:var(--muted);margin-top:2px">'+esc(t[1])+'</div></div>';
+    }).join('');
+
+    var W = 420, H = 96, padL = 28, padR = 8, padT = 10, padB = 18;
+    var pw = W - padL - padR, ph = H - padT - padB;
+    var maxCpu = 100;
+    hist.forEach(function(pt){ if(pt.cpu > maxCpu) maxCpu = Math.ceil(pt.cpu / 50) * 50; });
+    var out = [];
+    out.push('<line x1="'+padL+'" y1="'+(padT+ph)+'" x2="'+(W-padR)+'" y2="'+(padT+ph)+'" stroke="#cbd5e1" stroke-width="1"/>');
+    out.push('<line x1="'+padL+'" y1="'+padT+'" x2="'+(W-padR)+'" y2="'+padT+'" stroke="#e2e8f0" stroke-dasharray="3,3" stroke-width="1"/>');
+    out.push('<text x="2" y="'+(padT+6)+'" font-size="9" fill="#64748b" font-family="monospace">'+maxCpu+'%</text>');
+    out.push('<text x="2" y="'+(padT+ph)+'" font-size="9" fill="#64748b" font-family="monospace">0%</text>');
+    if(hist.length){
+      var step = pw / Math.max(1, 44);
+      var barW = Math.max(4, step - 2);
+      var startX = W - padR - hist.length * step;
+      hist.forEach(function(pt, i){
+        var x = startX + i * step;
+        var bh = Math.max(2, ph * Math.min(1, pt.cpu / maxCpu));
+        var col = pt.inf ? '#f59e0b' : '#0f766e';
+        out.push('<rect x="'+x.toFixed(1)+'" y="'+(padT + ph - bh).toFixed(1)+'" width="'+barW.toFixed(1)+'" height="'+bh.toFixed(1)+'" fill="'+col+'" rx="1.5"/>');
+      });
+      var lastTs = hist[hist.length - 1].ts || '';
+      out.push('<text x="'+(W-padR)+'" y="'+(H-4)+'" text-anchor="end" font-size="9" fill="#64748b" font-family="monospace">'+esc(lastTs)+'</text>');
+      out.push('<text x="'+padL+'" y="'+(H-4)+'" font-size="9" fill="#64748b" font-family="monospace">-'+hist.length+'s</text>');
+    } else {
+      out.push('<text x="'+(W/2)+'" y="'+(H/2)+'" text-anchor="middle" font-size="11" fill="#64748b" font-family="monospace">Collecting live samples...</text>');
+    }
+    svg.innerHTML = out.join('');
+
+    var html = '';
+    if(m0){
+      html += '<div style="margin-bottom:6px;padding:5px 8px;border:1px solid var(--accent);border-radius:5px;background:rgba(15,118,110,0.08)">' +
+        '<strong>Loaded:</strong> '+esc(m0.name)+' ('+esc(m0.params||'7B')+' '+esc(m0.quant||'')+') · ' +
+        '<strong>'+m0.gpu_pct+'% '+esc(m0.processor)+'</strong> · '+
+        (m0.vram_mb/1024).toFixed(2)+' GB VRAM</div>';
+    } else {
+      html += '<div style="margin-bottom:6px;color:var(--muted)">No model active in Ollama memory yet (run an analysis to load Mistral 7B).</div>';
+    }
+    if(procs.length){
+      html += '<table style="width:100%;font-size:11px;border-collapse:collapse">' +
+        '<tr><th style="text-align:left">PID</th><th style="text-align:left">Process</th><th style="text-align:right">CPU%</th><th style="text-align:right">RAM (MB)</th></tr>' +
+        procs.slice(0, 4).map(function(p){
+          return '<tr><td><strong>'+p.pid+'</strong></td><td>'+esc(p.comm)+'</td><td style="text-align:right">'+p.cpu_pct.toFixed(1)+'%</td><td style="text-align:right">'+p.rss_mb.toFixed(1)+'</td></tr>';
+        }).join('') + '</table>';
+    } else {
+      html += '<div style="color:var(--muted)">No running <code>ollama</code> process detected on this host.</div>';
+    }
+    pbox.innerHTML = html;
+  }
   function fill(s){
     var ck = document.getElementById('liveclock');
     if(ck) ck.textContent = new Date().toLocaleTimeString();
-    kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s); testPanel(s); renderUserAnalyses(s); renderAnalysisJob(s);
+    kpis(s); gsummary(s); telemetry(s); live(s); liveOps(s); testPanel(s); renderLiveCompute(s); renderUserAnalyses(s); renderAnalysisJob(s);
     var sel = document.getElementById('runsel');
     sel.innerHTML = s.runs.map(function(r,i){return '<option value="'+i+'">'+r.run_id+'</option>';}).join('');
     sel.value = current;
