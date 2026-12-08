@@ -594,6 +594,30 @@ def analyze_user_logs(text, runs_dir, ollama_url=None, explain="rules", filename
     return result
 
 
+def reset_dashboard_state(runs_dir, live_file=None, log_file=None):
+    """Delete ephemeral dashboard artifacts while keeping all 30 recorded runs."""
+    runs_dir = Path(runs_dir)
+    removed = []
+    targets = [
+        runs_dir / "user_analyses.ndjson",
+        runs_dir / "_test_output.log",
+        runs_dir / "_test_status.json",
+        runs_dir / "_api_test_events.ndjson",
+    ]
+    if live_file:
+        targets.append(Path(live_file))
+    if log_file:
+        targets.append(Path(log_file))
+    for p in targets:
+        try:
+            if p.exists() and p.is_file():
+                p.unlink()
+                removed.append(p.name)
+        except Exception:
+            pass
+    return removed
+
+
 # ---------------------------------------------------------------- serve
 
 def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url=None):
@@ -717,6 +741,30 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url
                 else:
                     result = run_job()
                     self._send(json.dumps(result).encode(), "application/json")
+            elif self.path == "/api/reset":
+                with analysis_lock:
+                    if analysis_job.get("status") == "running":
+                        self._send(json.dumps({"reset": False, "error": "Wait for the running analysis to finish before resetting."}).encode(),
+                                   "application/json")
+                        return
+                    analysis_job.clear()
+                    analysis_job.update({
+                        "status": "idle",
+                        "started_at": None,
+                        "finished_at": None,
+                        "filename": None,
+                        "explain": None,
+                        "stages": [],
+                        "error": None,
+                    })
+                with TEST_LOCK:
+                    t = TEST_THREAD.get("t")
+                    if t is not None and t.is_alive():
+                        self._send(json.dumps({"reset": False, "error": "Wait for the running test suite to finish before resetting."}).encode(),
+                                   "application/json")
+                        return
+                removed = reset_dashboard_state(runs_dir, live_file=live_file, log_file=log_file)
+                self._send(json.dumps({"reset": True, "removed": removed}).encode(), "application/json")
             else:
                 self.send_response(404)
                 self.end_headers()

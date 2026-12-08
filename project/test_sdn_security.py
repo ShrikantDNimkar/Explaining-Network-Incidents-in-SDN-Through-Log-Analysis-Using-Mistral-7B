@@ -80,6 +80,23 @@ class TestSDNSecurityAnalyzer(unittest.TestCase):
         self.assertIn("wipe", bad["reason"])
         self.assertTrue(good["allowed"])
 
+    def test_reset_dashboard_clears_ephemeral_keeps_runs(self):
+        import tempfile, console
+        with tempfile.TemporaryDirectory() as td:
+            rdir = Path(td)
+            (rdir / "user_analyses.ndjson").write_text("{}\n", encoding="utf-8")
+            (rdir / "_test_output.log").write_text("ok\n", encoding="utf-8")
+            (rdir / "_test_status.json").write_text("{}", encoding="utf-8")
+            run_dir = rdir / "link_failure_r01"
+            run_dir.mkdir()
+            gt = run_dir / "ground_truth.json"
+            gt.write_text('{"scenario":"link_failure"}', encoding="utf-8")
+            removed = console.reset_dashboard_state(rdir)
+            self.assertIn("user_analyses.ndjson", removed)
+            self.assertIn("_test_output.log", removed)
+            self.assertFalse((rdir / "user_analyses.ndjson").exists())
+            self.assertTrue(gt.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

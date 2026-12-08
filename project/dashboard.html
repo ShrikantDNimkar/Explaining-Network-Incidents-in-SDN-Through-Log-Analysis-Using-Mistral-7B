@@ -89,7 +89,7 @@
 <header>
   <div class="eyebrow">GROUP 11 · SECURITY OF SOFTWARE DEFINED NETWORKING</div>
   <h1>Incident console</h1>
-  <div class="sub">Recorded 30-run SDN campaign · rule detector · Mistral 7B explanations · evidence grounding · generated <span id="gen" class="mono"></span> · <a href="/reports/index.html" target="_blank">incident reports (auto-generated)</a></div>
+  <div class="sub">Recorded 30-run SDN campaign · rule detector · Mistral 7B explanations · evidence grounding · generated <span id="gen" class="mono"></span> · <a href="/reports/" target="_blank">incident reports (auto-generated)</a> · <button id="btn-reset-all" class="tbtn ghost" style="padding:2px 8px;font-size:11px;margin-left:4px" title="Clears live analysis cards, stage monitor, test logs &amp; pasted logs while preserving all 30 recorded runs">Reset dashboard (clean view)</button></div>
 </header>
 <main>
   <div class="kpis" id="kpis"></div>
@@ -131,7 +131,7 @@
       <button class="tbtn ghost" data-sample="switch">Fault: switch s2 disconnected</button>
       <button class="tbtn ghost" data-sample="cong">Fault: congestion (40% loss)</button>
       <label class="tbtn ghost" style="cursor:pointer;display:inline-block">Upload .log/.txt/.json<input id="logfileinput" type="file" accept=".log,.txt,.json,.out" style="display:none"></label>
-      <button class="tbtn ghost" id="btn-clear">Clear</button>
+      <button class="tbtn ghost" id="btn-clear" title="Clear input and reset dashboard panels">Clear &amp; Reset All</button>
       <select id="userexplain" style="width:auto"><option value="mistral" selected>explain: mistral (live M1 LLM)</option><option value="rules">explain: rules (instant)</option></select>
       <button id="btn-analyze" class="tbtn">Run 6-Stage Analysis</button>
     </div>
@@ -581,7 +581,7 @@
   function renderUserAnalyses(s){
     var box = document.getElementById('userresults');
     var list = (s && s.user_analyses) || [];
-    if(!list.length) return;
+    if(!list.length){ box.innerHTML = ''; lastUserCount = 0; return; }
     var grew = lastUserCount !== null && list.length > lastUserCount;
     lastUserCount = list.length;
     box.innerHTML = list.slice(-5).reverse().map(function(a){
@@ -726,11 +726,42 @@
       if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) handleUploadedFile(e.dataTransfer.files[0]);
     };
   }
-  document.getElementById('btn-clear').onclick = function(){
+  function resetDashboardAll(){
     fullLogPayload = null; fullLogFilename = null;
-    document.getElementById('userlogs').value = '';
+    var ul = document.getElementById('userlogs'); if(ul) ul.value = '';
+    var fiEl = document.getElementById('logfileinput'); if(fiEl) fiEl.value = '';
     var meta = document.getElementById('loadedmeta'); if(meta) meta.textContent = 'none';
-  };
+    var st = document.getElementById('userstatus');
+    if(st){ st.style.color = 'var(--muted)'; st.textContent = 'Resetting dashboard to clean state...'; }
+    fetch('/api/reset', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})
+      .then(function(r){ return r.json(); })
+      .then(function(res){
+        if(res && res.error){
+          if(st){ st.style.color = 'var(--bad)'; st.textContent = String(res.error); }
+          return;
+        }
+        var ur = document.getElementById('userresults'); if(ur) ur.innerHTML = '';
+        var sb = document.getElementById('stagebar'); if(sb) sb.innerHTML = '';
+        var lv = document.getElementById('logsview'); if(lv) lv.innerHTML = '';
+        var tl = document.getElementById('testlog'); if(tl) tl.innerHTML = '';
+        var ts = document.getElementById('testsummary'); if(ts) ts.textContent = '';
+        var tst = document.getElementById('teststate'); if(tst){ tst.textContent = 'idle'; tst.className = 'chip'; }
+        var jb = document.getElementById('jobbadge'); if(jb){ jb.textContent = 'idle'; jb.style.color = 'var(--accent)'; }
+        lastUserCount = 0;
+        current = 0;
+        if(st){ st.style.color = 'var(--accent)'; st.textContent = 'Dashboard reset cleanly (all 30 recorded campaign runs preserved).'; }
+        fetch('/state.json', {cache:'no-store'})
+          .then(function(r){ return r.json(); })
+          .then(function(fresh){ state = fresh; fill(fresh); })
+          .catch(function(){});
+      })
+      .catch(function(){
+        if(st){ st.style.color = 'var(--bad)'; st.textContent = 'Reset API unavailable: restart the dashboard server on port 8000.'; }
+      });
+  }
+  document.getElementById('btn-clear').onclick = resetDashboardAll;
+  var btnResetTop = document.getElementById('btn-reset-all');
+  if(btnResetTop) btnResetTop.onclick = resetDashboardAll;
   document.getElementById('btn-analyze').onclick = function(){
     var text = fullLogPayload !== null ? fullLogPayload : document.getElementById('userlogs').value;
     var explain = document.getElementById('userexplain').value;
