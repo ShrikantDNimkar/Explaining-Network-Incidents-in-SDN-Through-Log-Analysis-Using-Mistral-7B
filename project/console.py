@@ -743,15 +743,27 @@ def serve(runs_dir, port, live_file, log_file=None, autotest="quick", ollama_url
                     "filename": f"{scenario}_{lines}lines.log",
                     "text": text_out,
                 }).encode(), "application/json")
+            elif self.path == "/reports":
+                self.send_response(302)
+                self.send_header("Location", "/reports/")
+                self.end_headers()
             elif self.path.startswith("/reports/"):
-                rel = urlparse(self.path).path[len("/reports/"):]
-                base = (HERE.parent / "reports").resolve()
-                f = (base / rel).resolve() if re.fullmatch(r"[A-Za-z0-9_.-]+", rel) else None
-                if f is None or f.parent != base or not f.is_file():
+                rel = urlparse(self.path).path[len("/reports/"):] or "index.html"
+                found = None
+                if re.fullmatch(r"[A-Za-z0-9_.-]+", rel):
+                    for candidate_base in (HERE.parent / "reports", HERE / "reports"):
+                        base = candidate_base.resolve()
+                        f = (base / rel).resolve()
+                        if f.parent == base and f.is_file():
+                            found = f
+                            break
+                if found is None:
                     self.send_response(404)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
                     self.end_headers()
+                    self.wfile.write(b"Report not found. Run ./group11 report from the repo root first.\n")
                 else:
-                    self._send(f.read_bytes(), "text/html; charset=utf-8")
+                    self._send(found.read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/state.json":
                 state = dict(base_state)
                 state["generated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
